@@ -5,10 +5,10 @@
 ## ✨ 核心特性
 
 - **本机网络环境感知**：采集网卡 / IPv4&IPv6 地址 / 默认网关 / `/etc/resolv.conf` DNS / 系统代理变量，自动检测 IPv6 ULA（`fd00::/8`）、IPv6 DNS 抢占 IPv4 旁路由 DNS 等隐患；定时 Ping 主路由与旁路由监测丢包与抖动。
-- **国内外网站定时拨测**：内置 5 个国内 + 4 个海外默认目标（可增删改），基于 `net/http/httptrace` 精确拆解 `dns_ms / tcp_ms / tls_ms / ttfb_ms / total_ms`，记录 `remote_ip`、Fake-IP（`198.18.0.0/15`）标识、HTTP 状态与规范化错误分类（`DNS_TIMEOUT` / `TCP_TIMEOUT` / `TLS_HANDSHAKE_TIMEOUT` / `TLS_EOF` / `HTTP_ERROR` 等）。
+- **国内外网站定时拨测**：内置 7 个国内 + 5 个海外默认目标（可增删改）。国内默认首选 **Bilibili**（置顶），其后为微信（`weixin.qq.com`）、抖音（`douyin.com`）及京东 / 网易 / QQ 邮箱 / 百度；海外包含 Google / GitHub / YouTube / X 与 Gemini（`gemini.google.com`）。拨测请求携带常规现代浏览器 UA，不跟随重定向并对首跳 `2xx/3xx` 均判定连通成功（避免未登录跳转被误报 `HTTP_ERROR`）；基于 `net/http/httptrace` 精确拆解 `dns_ms / tcp_ms / tls_ms / ttfb_ms / total_ms`，记录 `remote_ip`、Fake-IP（`198.18.0.0/15`）标识、HTTP 状态与规范化错误分类（`DNS_TIMEOUT` / `TCP_TIMEOUT` / `TLS_HANDSHAKE_TIMEOUT` / `TLS_EOF` / `HTTP_ERROR` 等）。已有 SQLite 数据库在启动时自动幂等补齐新增预设（按 URL 归一化去重，不覆盖用户自定义目标）。
 - **OpenClash / Mihomo 深度对接**：读取 `/version`、`/configs`、`/proxies` 展示策略组当前节点与延迟，检测直连策略组被误选为代理；`/connections` 按源 IP 聚合 Top 10（区分 80/443 与高端口连接，快速识别 BT/P2P 并发风暴）；订阅 `/logs?level=warning` 保留最近 200 条日志；支持「域名分流查询」查看解析 IP、命中规则与出口链。
 - **级联根因诊断引擎**：自动触发（带冷却时间）+ Web 一键手动触发；5 个阶段证据全部落库（SQLite）。DNS 比对中 `system/bypass` 走标准 UDP/53 验证本机解析与 Fake-IP，公共基准（阿里/腾讯）改走 **DoH（HTTPS/443）直连** 以绕过局域网 53 端口透明劫持；OpenClash 连接数严格按 `网页(80/443) / 高端口 / 其他` 三分类守恒，日志按「业务超时 / BT Tracker 噪音 / connection refused」分类去重，并通过 1 秒双采样给出实时速率。内置确定性规则引擎覆盖 BT/P2P 并发拥塞、自定义绕过规则丢失、IPv6 ULA / DNS 劫持 / Fake-IP 未生效、单臂旁路由非对称路由丢包、代理节点或分流规则故障、上游宽带或局域网物理层异常，以及纯 BT Tracker 噪音（`BT_TRACKER_NOISE`，info 级提示）等模型。
-- **可选 AI 深度解读**：报告详情页一键调用 OpenAI 兼容 API，把结构化诊断 JSON 交给 LLM 生成更细致的排查建议。
+- **可选 AI 深度解读**：报告详情页一键调用 OpenAI 兼容 API，把结构化诊断 JSON（含 `matchedConnections` 出口节点链与规则、`tcpdump` 关键时序与 RST 方向/时间等上下文）交给 LLM 生成更细致的排查建议；前端以安全 Markdown 渲染（`markdown-it` + `DOMPurify`，支持多级标题、列表、引用、代码块与表格，深浅色自适应），并提供「复制原文」按钮。
 - **现代化 Web 界面**：Vue 3 + TypeScript + Tailwind CSS + ECharts，深色/浅色自适应，包含总览仪表盘、OpenClash 透视、自动诊断中心（含报告流水线详情）、网络环境、系统设置 5 个核心视图；WebSocket 实时刷新。
 - **单容器交付**：多阶段构建把前端产物 `embed.FS` 内嵌进 Go 单二进制，运行镜像基于 `alpine:3.21`（预装 `tcpdump` / `iproute2` / `bind-tools` / `iputils` / `openssh-client`），非 root 运行并支持 `PUID/PGID/UMASK`。
 
@@ -123,7 +123,7 @@ docker compose up -d
 
 ### 可选：AI 深度解读
 
-在设置页启用并填写 OpenAI 兼容接口的 `Base URL` / `API Key` / `模型名称`，随后在任意诊断报告详情页点击「✨ AI 深度分析」，服务端会把结构化诊断 JSON（已剔除抓包原始行等大字段）发送给模型并回写报告。
+在设置页启用并填写 OpenAI 兼容接口的 `Base URL` / `API Key` / `模型名称`，随后在任意诊断报告详情页点击「✨ AI 深度分析」，服务端会把结构化诊断 JSON（剔除抓包原始行 / nft 链原文等大字段，保留 `matchedConnections` 出口链与规则、`tcpdump.timeline` 关键时序、`rstSeen/rstDirection/rstRelativeMs/rstAfterResponse`）发送给模型并回写报告；结果以安全 Markdown 渲染展示，可一键「复制原文」。
 
 ### 可选：Webhook 告警通知
 

@@ -23,7 +23,7 @@
 | TP-016 | REQ-诊断结论 | 正向 | 6 类故障模型判定：BT 拥塞、绕过规则丢失（优先于 BT）、DNS 劫持、非对称路由、代理/分流、LAN/上游；无证据兜底 | FaultModel 与置信度符合预期、证据与建议非空 | `backend/internal/diag/judge_test.go`、`judge_more_test.go` | 通过 |
 | TP-017 | REQ-诊断结论 | 正向 | DNS 分类：系统超时/公共正常、Fake-IP 未生效、旁路由 DNS 未配置 SKIPPED、:53 派生 | 标记位与摘要文案正确 | `judge_test.go` / `judge_more_test.go` | 通过 |
 | TP-018 | REQ-接口 | 功能 | `/healthz` 文本 200、`/api/health` JSON（status/version） | 状态码与字段符合契约 | `backend/internal/api/api_test.go::TestFunctionalHealth` | 通过 |
-| TP-019 | REQ-接口 | 功能 | `/api/overview` 返回 9 目标、国内外分组 5/4、快照与网络字段，recent 非 null | JSON 契约正确 | `api_test.go::TestFunctionalOverview` | 通过 |
+| TP-019 | REQ-接口 | 功能 | `/api/overview` 返回 12 目标（国内 7 / 海外 5，首目标为 bilibili）、快照与网络字段，recent 非 null | JSON 契约正确 | `api_test.go::TestFunctionalOverview` | 通过 |
 | TP-020 | REQ-接口 | 功能/异常 | `/api/settings` GET/PUT 持久化；非法 URL 与非法 JSON 返回 400 + error 字段 | 保存生效、非法请求被拒 | `api_test.go::TestFunctionalSettingsLifecycle` | 通过 |
 | TP-021 | REQ-接口 | 功能/异常 | `/api/targets` 读取、更新、空列表 400、非法 URL 400；`test-openclash` 缺地址 400 | 校验与状态码正确 | `api_test.go::TestFunctionalTargetsEndpoints` | 通过 |
 | TP-022 | REQ-接口 | 功能/异常 | `/api/network` 返回主机名与 Ping 列表；`/api/network/ping` 非法/空 IP 400 | 契约与校验正确 | `api_more_test.go::TestFunctionalNetworkAndPingValidation` | 通过 |
@@ -52,6 +52,15 @@
 | TP-040 | REQ-迭代5 AI | 正向 | LLM 系统提示与结构化 JSON 注入 fake-ip-mix / Bypass BT TCP / 累计字节 vs 实时速率 / 分类样本说明；剔除 rawLines、warningsRelated 但保留 businessTimeoutSamples/noiseSamples | 请求体包含全部环境事实与分类字段 | `backend/internal/llm/llm_test.go` | 通过 |
 | TP-041 | REQ-迭代3 配置 | 边界 | 抓包接口名归一化：合法名保留、非法/注入字符清空回退自动识别 | 归一化行为正确 | `backend/internal/config/config_test.go::TestNormalizeTcpdumpInterface` | 通过 |
 | TP-FE-004 | REQ-迭代6 前端 | 正向 | 修复建议单序号（ul + list-none + 自定义徽章）；Stage3 三分类/实时速率/业务样本/噪音摘要展示；Stage4 接口徽章；DNS DoH 方法与备注展示；设置页抓包接口输入 | `npm run build`（含 vue-tsc）通过，页面结构正确 | `npm run build` + 人工检查 | 通过 |
+
+| TP-044 | REQ-迭代7 诊断 | 正向/回归 | 5 阶段全绿 + 拨测 200 OK（未超阈值）且仅少量 BT Tracker 噪音 → 判定 HEALTHY（链路健康，ok，置信度 95%），不再落 UNKNOWN；附注提示清理 Tracker | FaultModel=HEALTHY、severity=ok、confidence=0.95、证据含拨测成功 + 附注 | `backend/internal/diag/judge_healthy_test.go::TestJudgeHealthyWithTrackerNoise/TestJudgeHealthyWithoutNoise` | 通过 |
+| TP-045 | REQ-迭代7 建议 | 正向/边界 | SSH 探针已启用（enabled/ok）时修复建议不得出现「开启软路由 SSH 探针」，改为提示已启用；未启用时仍可提示开启；超阈值/拨测失败/存在实质故障不判 HEALTHY | 建议文案随 SSH 状态动态变化，判定边界正确 | `judge_healthy_test.go::TestGenericRecommendationsDynamicSSH/TestJudgeNotHealthyWhenSlowOrFailed` | 通过 |
+| TP-046 | REQ-迭代7 AI | 正向 | AI 上下文 JSON 保留 `matchedConnections[].chains`（出口节点链）与 `rule/rulePayload`，保留 `tcpdump.timeline`（含握手/ClientHello/首末服务端回包/RST）及 `rstSeen/rstDirection/rstRelativeMs/rstAfterResponse`；SSH 阶段 nft 链原文仍省略 | 请求体扁平文本包含各字段，SSH chains 占位、原始 nft 不泄露 | `backend/internal/llm/llm_test.go::TestAnalyzeWithMockServer` | 通过 |
+| TP-047 | REQ-迭代7 tcpdump | 边界/回归 | 仅三次握手第 1 个客户端纯 ACK 标为「客户端 ACK（握手完成）」，后续纯 ACK 标为「客户端 ACK（数据确认）」；探测成功且客户端 RST 在最后一条服务端回包之后 → 「连接正常关闭（客户端 RST）」（`rstAfterResponse=true`，不告警）；握手/响应未完成前 RST → 「出现异常 RST（连接被重置）」（告警） | 时序标签、Rst* 字段、Pattern 与 stage4 状态均正确 | `backend/internal/diag/capture_rst_test.go`（3 个用例） | 通过 |
+| TP-048 | REQ-迭代7 默认目标 | 正向 | 默认目标池：国内 7 个（bilibili 置顶 → weixin → douyin → jd → 163 → qqmail → baidu）、海外 5 个（新增 gemini）；`/api/overview` 与 `/api/history` 序列数同步为 12 | 顺序、URL、数量与分组正确 | `backend/internal/config/config_preset_test.go`、`config_test.go`、`api_test.go`、`api_more_test.go` | 通过 |
+| TP-049 | REQ-迭代7 拨测 | 正向/边界 | 拨测携带现代浏览器 UA（Mozilla/5.0 + Chrome + zh-CN）与 Accept；301/302/307/308 不跟随跳转、首跳即判 success=true、记录实际状态码与五段耗时、不误报 HTTP_ERROR；4xx/5xx 仍为 HTTP_ERROR | UA/头正确，重定向判定与计时正确，仅 1 次请求 | `backend/internal/prober/probe_test.go::TestProbeURLRedirectTreatedAsSuccess/TestProbeURLBrowserUserAgent` | 通过 |
+| TP-050 | REQ-迭代7 迁移 | 正向/边界 | 旧 SQLite（9 目标 + 自定义目标）启动迁移：按 URL 归一化补齐 weixin/douyin/gemini、Bilibili 移至国内首位、自定义目标原样保留、重复调用幂等不重复插入；URL 大小写/斜杠变体不重复插入；ID 冲突自动生成唯一 ID | 迁移结果、幂等性与持久化正确 | `backend/internal/config/config_preset_test.go`（3 个用例） | 通过 |
+| TP-FE-005 | REQ-迭代7 前端 | 正向 | 报告详情 AI 深度解读 Markdown 渲染（markdown-it + DOMPurify，标题/加粗/列表/引用/行内与围栏代码/表格横向滚动、深浅色适配）+「复制原文」；修复建议序号与正文同一 li 横向 Flex 单行条目；总览趋势默认 bilibili、诊断页默认预选 bilibili 与域名默认 www.bilibili.com | `npm run build`（vue-tsc）通过，Playwright 页面检查通过 | `npm run build` + Playwright 人工验证 | 通过 |
 
 ## 覆盖维度自检
 - [x] 正向路径

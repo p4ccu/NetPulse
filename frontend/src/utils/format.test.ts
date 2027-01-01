@@ -72,6 +72,8 @@ describe('format utils', () => {
   it('faultModelLabel：故障模型中文名', () => {
     expect(faultModelLabel('BT_CONGESTION')).toBe('BT/P2P 拥塞')
     expect(faultModelLabel('BYPASS_RULE_MISSING')).toBe('绕过规则丢失')
+    expect(faultModelLabel('HEALTHY')).toBe('链路健康')
+    expect(faultModelLabel('BT_TRACKER_NOISE')).toBe('BT Tracker 噪音')
     expect(faultModelLabel('UNKNOWN')).toBe('待定')
     expect(faultModelLabel('X')).toBe('X')
   })

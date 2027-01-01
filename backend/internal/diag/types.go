@@ -119,6 +119,9 @@ type TcpdumpAnalysis struct {
 	SynCount                 int                `json:"synCount"`
 	SynAckSeen               bool               `json:"synAckSeen"`
 	RstSeen                  bool               `json:"rstSeen"`
+	RstDirection             string             `json:"rstDirection,omitempty"`     // client | server（首个 RST 的方向）
+	RstRelativeMs            int64              `json:"rstRelativeMs,omitempty"`    // 相对首包的时间戳（毫秒）
+	RstAfterResponse         bool               `json:"rstAfterResponse,omitempty"` // 探测成功且 RST 发生在最后一条服务端数据回包之后（正常拆链）
 	HandshakeComplete        bool               `json:"handshakeComplete"`
 	ClientHelloSeen          bool               `json:"clientHelloSeen"`
 	ServerDataPackets        int                `json:"serverDataPackets"`

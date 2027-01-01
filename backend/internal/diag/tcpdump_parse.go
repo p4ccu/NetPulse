@@ -22,10 +22,10 @@ func flagSet(flags string, ch byte) bool { return strings.IndexByte(flags, ch) >
 // isClientSYNPacket 客户端 SYN（SYN 或 SYN-ECN 等，不含 ACK 标志）
 func isClientSYNPacket(flags string) bool { return flagSet(flags, 'S') && !flagSet(flags, '.') }
 
-// isSYNACK 服务端 SYN-ACK（S 与 . 同时出现）
+// isSYNACKPacket 服务端 SYN-ACK（S 与 . 同时出现）
 func isSYNACKPacket(flags string) bool { return flagSet(flags, 'S') && flagSet(flags, '.') }
 
-// isPureACK 纯 ACK（Flags [.]）
+// isPureACKPacket 纯 ACK（Flags [.]）
 func isPureACKPacket(flags string, length int) bool { return flags == "." && length == 0 }
 
 // isDuplicateCapture 判断是否同一报文被多接口（br0/eth0）重复打印
@@ -46,8 +46,15 @@ func isDuplicateCapture(pkts []capPacket, p capPacket) bool {
 	return false
 }
 
+func dirLabel(direction string) string {
+	if direction == "server" {
+		return "服务端"
+	}
+	return "客户端"
+}
+
 // analyzeCapture 解析 tcpdump -nn -tt 文本输出（兼容带/不带接口前缀），
-// 提取握手 / 重传 / ClientHello / 回包特征。
+// 提取握手 / 重传 / ClientHello / 回包 / RST 性质（正常拆链 vs 异常重置）特征。
 func analyzeCapture(an *TcpdumpAnalysis, targetIPs []string) {
 	targetSet := map[string]bool{}
 	for _, ip := range targetIPs {
@@ -76,7 +83,6 @@ func analyzeCapture(an *TcpdumpAnalysis, targetIPs []string) {
 			length, _ = strconv.Atoi(lm[1])
 		}
 		p := capPacket{ts: ts, iface: m[2], srcIP: srcIP, dstIP: dstIP, srcPort: srcPort, dstPort: dstPort, flags: flags, length: length}
-		// 多接口重复报文（-i any 回退场景）去重
 		if isDuplicateCapture(pkts, p) {
 			continue
 		}
@@ -93,13 +99,20 @@ func analyzeCapture(an *TcpdumpAnalysis, targetIPs []string) {
 	}
 	sort.Slice(pkts, func(i, j int) bool { return pkts[i].ts < pkts[j].ts })
 	t0 := pkts[0].ts
+	probeOK := an.RetryProbe != nil && an.RetryProbe.Success
 
 	var synTimes []float64
 	lastSynKey := ""
 	lastSynTS := 0.0
+	handshakeAckDone := false
 	ackAfterSynAck := false
+	lastServerTS := 0.0
+	lastServerRel := 0.0
+	lastServerLen := 0
+	lastServerFlags := ""
+	rstRecorded := false
+	rstTS := 0.0
 	events := []string{}
-
 	for _, p := range pkts {
 		fromTarget := targetSet[p.srcIP]
 		toTarget := targetSet[p.dstIP]
@@ -108,8 +121,7 @@ func analyzeCapture(an *TcpdumpAnalysis, targetIPs []string) {
 		case toTarget && !fromTarget: // 客户端 → 服务端
 			switch {
 			case isClientSYNPacket(p.flags):
-				// 仅「同一四元组（srcIP:srcPort → dstIP:dstPort）」的重复 SYN 才计为 TCP 重传，
-				// 避免把不同源端口的并发/新连接误判为重传
+				// 仅「同一四元组」的重复 SYN 才计为 TCP 重传
 				key := fmt.Sprintf("%s:%d>%s:%d", p.srcIP, p.srcPort, p.dstIP, p.dstPort)
 				if key == lastSynKey && len(synTimes) > 0 {
 					an.SynRetransmitIntervalsMS = append(an.SynRetransmitIntervalsMS,
@@ -120,8 +132,14 @@ func analyzeCapture(an *TcpdumpAnalysis, targetIPs []string) {
 				lastSynTS = p.ts
 				events = append(events, fmt.Sprintf("t+%.3fs 客户端 SYN → %s:%d", rel, p.dstIP, p.dstPort))
 			case isPureACKPacket(p.flags, p.length) && an.SynAckSeen:
-				ackAfterSynAck = true
-				events = append(events, fmt.Sprintf("t+%.3fs 客户端 ACK（握手完成）", rel))
+				if !handshakeAckDone {
+					// 仅三次握手的第 1 个客户端纯 ACK 标记为「握手完成」
+					handshakeAckDone = true
+					ackAfterSynAck = true
+					events = append(events, fmt.Sprintf("t+%.3fs 客户端 ACK（握手完成）", rel))
+				} else {
+					events = append(events, fmt.Sprintf("t+%.3fs 客户端 ACK（数据确认）", rel))
+				}
 			case p.length > 0:
 				if !an.ClientHelloSeen {
 					an.ClientHelloSeen = true
@@ -131,8 +149,22 @@ func analyzeCapture(an *TcpdumpAnalysis, targetIPs []string) {
 				}
 			}
 			if flagSet(p.flags, 'R') {
+				normal := probeOK && an.ServerDataPackets > 0 && p.ts >= lastServerTS
 				an.RstSeen = true
-				events = append(events, fmt.Sprintf("t+%.3fs 客户端 RST", rel))
+				if !rstRecorded {
+					rstRecorded = true
+					rstTS = p.ts
+					an.RstDirection = "client"
+				}
+				if normal {
+					an.RstAfterResponse = true
+					events = append(events, fmt.Sprintf("t+%.3fs 连接正常关闭（客户端 RST）", rel))
+				} else {
+					events = append(events, fmt.Sprintf("t+%.3fs 出现异常 RST（连接被重置）", rel))
+				}
+			}
+			if flagSet(p.flags, 'F') {
+				events = append(events, fmt.Sprintf("t+%.3fs 客户端 FIN", rel))
 			}
 		case fromTarget && !toTarget: // 服务端 → 客户端
 			switch {
@@ -140,10 +172,25 @@ func analyzeCapture(an *TcpdumpAnalysis, targetIPs []string) {
 				an.SynAckSeen = true
 				events = append(events, fmt.Sprintf("t+%.3fs 服务端 SYN-ACK", rel))
 			case flagSet(p.flags, 'R'):
+				normal := probeOK && an.ServerDataPackets > 0 && p.ts >= lastServerTS
 				an.RstSeen = true
-				events = append(events, fmt.Sprintf("t+%.3fs 服务端 RST", rel))
+				if !rstRecorded {
+					rstRecorded = true
+					rstTS = p.ts
+					an.RstDirection = "server"
+				}
+				if normal {
+					an.RstAfterResponse = true
+					events = append(events, fmt.Sprintf("t+%.3fs 连接正常关闭（服务端 RST）", rel))
+				} else {
+					events = append(events, fmt.Sprintf("t+%.3fs 出现异常 RST（连接被重置）", rel))
+				}
 			case p.length > 0:
 				an.ServerDataPackets++
+				lastServerTS = p.ts
+				lastServerRel = rel
+				lastServerLen = p.length
+				lastServerFlags = p.flags
 				if an.ServerDataPackets <= 3 {
 					events = append(events, fmt.Sprintf("t+%.3fs 服务端数据 %d 字节（Flags [%s]）", rel, p.length, p.flags))
 				}
@@ -154,6 +201,13 @@ func analyzeCapture(an *TcpdumpAnalysis, targetIPs []string) {
 	}
 	an.SynCount = len(synTimes)
 	an.HandshakeComplete = an.SynAckSeen && ackAfterSynAck
+	if an.RstSeen {
+		an.RstRelativeMs = int64(round2((rstTS - t0) * 1000))
+	}
+	// 服务端回包较多时补充「最后一条回包」事件，便于时序还原
+	if an.ServerDataPackets > 3 {
+		events = append(events, fmt.Sprintf("t+%.3fs 服务端数据（最后一条回包）%d 字节（Flags [%s]）", lastServerRel, lastServerLen, lastServerFlags))
+	}
 
 	parts := []string{}
 	switch {
@@ -180,14 +234,26 @@ func analyzeCapture(an *TcpdumpAnalysis, targetIPs []string) {
 		}
 	}
 	if an.RstSeen {
-		parts = append(parts, "出现 RST（连接被重置）")
+		if an.RstAfterResponse {
+			// 探测成功且 RST 发生在最后一条服务端数据回包之后：正常拆链，不作为异常
+			parts = append(parts, fmt.Sprintf("连接正常关闭（%s RST）", dirLabel(an.RstDirection)))
+		} else {
+			parts = append(parts, "出现异常 RST（连接被重置）")
+		}
 	}
 	if len(an.SynRetransmitIntervalsMS) > 0 && an.SynAckSeen {
 		parts = append(parts, fmt.Sprintf("SYN 重传间隔 %s ms", joinFloats(an.SynRetransmitIntervalsMS)))
 	}
 	an.Pattern = strings.Join(parts, "；")
 	if len(events) > 40 {
-		events = events[:40]
+		// 保留开头握手阶段与结尾 RST/FIN 关键事件
+		head := events[:20]
+		tail := events[len(events)-16:]
+		trimmed := make([]string, 0, 37)
+		trimmed = append(trimmed, head...)
+		trimmed = append(trimmed, "…（中间事件省略）")
+		trimmed = append(trimmed, tail...)
+		events = trimmed
 	}
 	an.Timeline = events
 }

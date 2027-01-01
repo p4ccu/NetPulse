@@ -95,8 +95,8 @@ func tcpdumpStageResult(t *TcpdumpAnalysis, dur time.Duration) model.StageResult
 		status = "warning"
 	case t.SynAckSeen && t.HandshakeComplete && t.ClientHelloSeen && t.ServerDataPackets == 0:
 		status = "warning"
-	case t.RstSeen && t.ServerDataPackets == 0:
-		// 已收到服务端数据后的 RST 属于正常连接关闭，不告警
+	case t.RstSeen && !t.RstAfterResponse:
+		// 仅握手阶段或响应未完成前出现的 RST 才告警；探测成功后正常拆链的 RST 不告警
 		status = "warning"
 	case t.PacketCount == 0:
 		status = "warning"

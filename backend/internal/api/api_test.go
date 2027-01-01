@@ -102,11 +102,14 @@ func TestFunctionalOverview(t *testing.T) {
 	if ov.Version != "test-1.0.0" {
 		t.Errorf("版本字段错误: %q", ov.Version)
 	}
-	if len(ov.Targets) != 9 {
-		t.Errorf("默认应有 9 个目标: %d", len(ov.Targets))
+	if len(ov.Targets) != 12 {
+		t.Errorf("默认应有 12 个目标（国内 7 + 海外 5）: %d", len(ov.Targets))
 	}
-	if ov.Domestic.Total != 5 || ov.Overseas.Total != 4 {
+	if ov.Domestic.Total != 7 || ov.Overseas.Total != 5 {
 		t.Errorf("国内外目标分组错误: %+v %+v", ov.Domestic, ov.Overseas)
+	}
+	if len(ov.Targets) > 0 && ov.Targets[0].Target.ID != "bilibili" {
+		t.Errorf("国内默认首选应为 bilibili（置顶）: %q", ov.Targets[0].Target.ID)
 	}
 	if ov.Domestic.Status == "" || ov.Network.Hostname == "" {
 		t.Errorf("概览字段缺失: %+v", ov.Network)
@@ -178,7 +181,7 @@ func TestFunctionalTargetsEndpoints(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"targets"`
 	}](t, w)
-	if len(got.Targets) != 9 {
+	if len(got.Targets) != 12 {
 		t.Errorf("默认目标数错误: %d", len(got.Targets))
 	}
 

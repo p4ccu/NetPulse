@@ -48,11 +48,26 @@ func TestAnalyzeWithMockServer(t *testing.T) {
 				"businessTimeoutSamples": []any{map[string]any{"payload": "[TCP] www.google.com:443 i/o timeout", "kind": "timeout", "count": 12}},
 				"noiseSamples":           []any{map[string]any{"payload": "tracker.example:1337 connection refused", "kind": "refused", "isBtTracker": true, "count": 161}},
 				"warningsRelated":        []any{map[string]any{"payload": "raw noise that must be pruned"}},
+				// 出口链与规则必须保留在 AI 上下文中
+				"matchedConnections": []any{map[string]any{
+					"sourceIp": "192.168.0.145", "host": "gemini.google.com", "destinationIp": "198.18.0.7", "destinationPort": "443",
+					"rule": "DomainSuffix", "rulePayload": "google.com", "chains": []any{"JMS-HK", "Proxies"},
+				}},
 			}},
 			{Index: 4, Name: "短时定向抓包", Status: "warning", Summary: "重传", Data: map[string]any{
-				"rawLines": []string{"line1", "line2"}, "chains": "big", "pattern": "SYN 重传",
+				"rawLines": []string{"line1", "line2"}, "chains": "big", "pattern": "TCP 三次握手完成；连接正常关闭（客户端 RST）",
+				"rstSeen": true, "rstDirection": "client", "rstRelativeMs": 500, "rstAfterResponse": true,
+				"timeline": []any{
+					"t+0.000s 客户端 SYN → 198.18.0.7:443",
+					"t+0.012s 客户端发送数据（TLS ClientHello）517 字节",
+					"t+0.085s 服务端数据 1200 字节（Flags [P.]）",
+					"t+1.368s 连接正常关闭（客户端 RST）",
+				},
 			}},
-			{Index: 5, Name: "SSH", Status: "ok", Data: map[string]any{"conntrackUsagePct": 12.8}},
+			{Index: 5, Name: "SSH", Status: "ok", Data: map[string]any{
+				"conntrackUsagePct": 12.8,
+				"chains":            map[string]any{"openclash": "table inet fw4 { chain openclash { ...secret nft rule dump... } }"},
+			}},
 		},
 	}
 	out, err := Analyze(context.Background(), cfg, rep)
@@ -71,10 +86,13 @@ func TestAnalyzeWithMockServer(t *testing.T) {
 	if !strings.Contains(gotBody, "gpt-test") {
 		t.Errorf("请求体应包含模型: %s", gotBody[:min(len(gotBody), 300)])
 	}
-	for _, banned := range []string{"rawLines", "warningsRelated", "raw noise that must be pruned"} {
+	for _, banned := range []string{"rawLines", "warningsRelated", "raw noise that must be pruned", "secret nft rule dump"} {
 		if strings.Contains(gotBody, banned) {
 			t.Errorf("请求体不应包含被剔除字段 %q", banned)
 		}
+	}
+	if !strings.Contains(gotBody, "[nft 链原文已省略]") {
+		t.Errorf("SSH 阶段 chains 应替换为省略占位")
 	}
 	// 迭代优化：Prompt 与上下文必须包含运行环境事实，避免大模型误判
 	for _, want := range []string{
@@ -85,6 +103,19 @@ func TestAnalyzeWithMockServer(t *testing.T) {
 	} {
 		if !strings.Contains(gotBody, want) {
 			t.Errorf("LLM 请求体缺少上下文 %q", want)
+		}
+	}
+	// AI 上下文必须补全出口链（matchedConnections.chains/rule）与 tcpdump 时序/RST 字段
+	// 注意：内层 payload 作为 JSON 字符串嵌入请求体会被二次转义，去掉反斜杠后在扁平文本上断言
+	flatBody := strings.ReplaceAll(gotBody, "\\", "")
+	for _, want := range []string{
+		"matchedConnections", "JMS-HK", "Proxies", "DomainSuffix",
+		`"rule":"DomainSuffix"`, `"rulePayload":"google.com"`, `"chains":["JMS-HK","Proxies"]`,
+		"timeline", "t+0.000s 客户端 SYN", "t+1.368s 连接正常关闭（客户端 RST）",
+		`"rstSeen":true`, `"rstDirection":"client"`, `"rstRelativeMs":500`, `"rstAfterResponse":true`,
+	} {
+		if !strings.Contains(flatBody, want) {
+			t.Errorf("AI 上下文 JSON 缺少字段 %q", want)
 		}
 	}
 }

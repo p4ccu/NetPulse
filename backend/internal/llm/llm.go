@@ -211,17 +211,27 @@ func strOf(v any) string {
 	return ""
 }
 
-// prune 移除体积大的原始字段，避免超出上下文
+// prune 移除体积大的原始字段，避免超出上下文；同时保留 AI 诊断所需的关键上下文：
+//   - matchedConnections[].chains（出口节点与策略组链）与 rule 必须保留；
+//   - tcpdump.timeline 保留关键时序（握手/ClientHello/服务端首末回包/RST/FIN）。
 func prune(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
 		out := map[string]any{}
 		for k, val := range t {
 			switch k {
-			case "rawLines", "timeline", "warnings", "warningsRelated":
+			case "rawLines", "warnings", "warningsRelated":
 				continue
 			case "chains":
-				out[k] = "[nft 链原文已省略]"
+				// matchedConnections[].chains 是出口节点链（[]any），必须保留；
+				// SSH 阶段的 chains 是 nft 链原文（map/string），省略以控制体积
+				if _, isList := val.([]any); isList {
+					out[k] = prune(val)
+				} else {
+					out[k] = "[nft 链原文已省略]"
+				}
+			case "timeline":
+				out[k] = trimTimeline(val)
 			default:
 				out[k] = prune(val)
 			}
@@ -239,6 +249,22 @@ func prune(v any) any {
 	default:
 		return v
 	}
+}
+
+// trimTimeline 精简 tcpdump 时序：过长时保留开头握手阶段与结尾 RST/FIN 关键事件
+func trimTimeline(v any) any {
+	list, ok := v.([]any)
+	if !ok {
+		return v
+	}
+	if len(list) <= 24 {
+		return list
+	}
+	out := make([]any, 0, 26)
+	out = append(out, list[:14]...)
+	out = append(out, "…（中间事件省略）")
+	out = append(out, list[len(list)-10:]...)
+	return out
 }
 
 func truncate(s string, n int) string {

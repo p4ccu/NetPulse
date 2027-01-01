@@ -12,7 +12,8 @@ const router = useRouter()
 const overview = ref<Overview | null>(null)
 const history = ref<HistoryResponse | null>(null)
 const range = ref<'1h' | '6h' | '24h' | '7d'>('1h')
-const selectedTarget = ref('all')
+// 趋势图默认展示国内首选目标 Bilibili；若目标池中不存在则回退为国内外均值
+const selectedTarget = ref('bilibili')
 const error = ref('')
 const diagnosing = ref('')
 
@@ -23,6 +24,11 @@ async function loadOverview(): Promise<void> {
   try {
     overview.value = await apiGet<Overview>('/api/overview')
     error.value = ''
+    // 目标池不含 Bilibili（用户自定义删除等）时回退到国内外均值
+    if (selectedTarget.value !== 'all') {
+      const exists = (overview.value?.targets ?? []).some((t) => t.target.id === selectedTarget.value)
+      if (!exists) selectedTarget.value = 'all'
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载概览失败'
   }

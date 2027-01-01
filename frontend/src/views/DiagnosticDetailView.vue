@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { apiGet, apiSend, type DiagnosticReport, type StageResult } from '../api'
 import { faultModelLabel, fmtDateTime, severityMeta, statusBadge, statusLabel } from '../utils/format'
 import StageDetail from '../components/StageDetail.vue'
+import MarkdownContent from '../components/MarkdownContent.vue'
 
 const route = useRoute()
 const report = ref<DiagnosticReport | null>(null)
@@ -11,6 +12,33 @@ const loading = ref(true)
 const error = ref('')
 const aiBusy = ref(false)
 const aiError = ref('')
+const copied = ref(false)
+let copyTimer: ReturnType<typeof setTimeout> | undefined
+
+// 复制 AI 深度解读的原始 Markdown（保留原文，便于粘贴到笔记/工单）
+async function copyAnalysis(): Promise<void> {
+  const text = report.value?.llmAnalysis ?? ''
+  if (!text) return
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    copied.value = true
+    if (copyTimer) clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => (copied.value = false), 1800)
+  } catch {
+    copied.value = false
+  }
+}
 const openStages = ref<Record<number, boolean>>({ 1: false, 2: false, 3: false, 4: false, 5: false })
 
 function toggle(i: number): void {
@@ -130,13 +158,18 @@ watch(() => route.params.id, load)
           </div>
           <div>
             <h4 class="text-xs font-semibold uppercase tracking-wide text-slate-500">修复建议</h4>
-            <!-- 使用 ul + list-none 关闭浏览器默认编号，仅保留自定义序号徽章，避免出现「1. 1」双重序号 -->
-            <ul class="mt-2 list-none space-y-1.5 pl-0 text-xs">
-              <li v-for="(r, i) in report.conclusion.recommendations" :key="i" class="flex gap-2">
-                <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-                  {{ i + 1 }}
+            <!-- 序号徽章与正文放在同一个 li 的横向 Flex 容器内，无额外手动编号，视觉与复制文本均为「1. 建议正文」单行条目 -->
+            <ul class="m-0 mt-2 list-none space-y-1.5 p-0 pl-0 text-xs" style="list-style: none">
+              <li
+                v-for="(r, i) in report.conclusion.recommendations"
+                :key="i"
+                class="flex flex-row flex-nowrap items-start gap-2"
+                style="list-style: none"
+              >
+                <span class="mt-0.5 inline-flex h-4 min-w-[1.25rem] shrink-0 items-center justify-center rounded-full bg-emerald-500/15 px-1 text-[10px] font-semibold leading-none text-emerald-600 dark:text-emerald-400">
+                  {{ i + 1 }}.
                 </span>
-                <span class="text-slate-700 dark:text-slate-300">{{ r }}</span>
+                <span class="min-w-0 flex-1 whitespace-pre-wrap break-words text-slate-700 dark:text-slate-300">{{ r }}</span>
               </li>
             </ul>
           </div>
@@ -146,12 +179,23 @@ watch(() => route.params.id, load)
 
       <!-- AI 深度分析 -->
       <section v-if="report.llmAnalysis || aiError" class="card p-4">
-        <div class="mb-2 flex items-center justify-between">
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-sm font-semibold">✨ AI 深度解读</h3>
-          <span class="text-[11px] muted">由设置页配置的 OpenAI 兼容模型生成</span>
+          <div class="flex items-center gap-2">
+            <span class="text-[11px] muted">由设置页配置的 OpenAI 兼容模型生成</span>
+            <button
+              v-if="report.llmAnalysis"
+              type="button"
+              class="btn btn-ghost !px-2 !py-0.5 !text-[11px]"
+              :title="copied ? '已复制原始 Markdown' : '复制 AI 深度解读的原始 Markdown 文本'"
+              @click="copyAnalysis"
+            >
+              {{ copied ? '✓ 已复制' : '复制原文' }}
+            </button>
+          </div>
         </div>
         <p v-if="aiError" class="text-xs text-rose-600 dark:text-rose-400">{{ aiError }}</p>
-        <pre v-else class="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-slate-700 dark:text-slate-300">{{ report.llmAnalysis }}</pre>
+        <MarkdownContent v-else :content="report.llmAnalysis || ''" />
       </section>
 
       <!-- 阶段流水线 -->

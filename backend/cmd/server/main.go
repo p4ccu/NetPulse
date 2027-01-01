@@ -47,6 +47,12 @@ func main() {
 	defer func() { _ = st.Close() }()
 
 	settingsMgr := config.NewManager(st)
+	// 幂等迁移：为已有数据库补齐新增内置预设（微信/抖音/Gemini）并确保 Bilibili 位于国内首位
+	if changed, err := settingsMgr.EnsurePresetTargets(); err != nil {
+		log.Warn("ensure preset targets failed", "err", err)
+	} else if changed {
+		log.Info("preset targets migrated", "added", "weixin/douyin/gemini", "bilibiliFirst", true)
+	}
 	getSettings := settingsMgr.Get
 	inspector := netinfo.New()
 	h := hub.New()

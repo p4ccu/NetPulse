@@ -159,18 +159,90 @@ func Defaults() *Settings {
 	return s
 }
 
+// PresetBilibiliURL 国内默认首选目标（置顶）
+const PresetBilibiliURL = "https://www.bilibili.com/"
+
+func domesticTarget(id, name, rawURL string) model.Target {
+	return model.Target{ID: id, Name: name, URL: rawURL, Region: model.RegionDomestic, Enabled: true, IntervalSec: 60, TimeoutMS: 8000, WarnMS: 1000}
+}
+
+func overseasTarget(id, name, rawURL string) model.Target {
+	return model.Target{ID: id, Name: name, URL: rawURL, Region: model.RegionOverseas, Enabled: true, IntervalSec: 120, TimeoutMS: 12000, WarnMS: 3000}
+}
+
 func defaultTargets() []model.Target {
+	// 国内组：Bilibili 为默认首选（置顶），随后微信、抖音与原有站点
+	// 海外组：新增 Gemini（gemini.google.com）
 	return []model.Target{
-		{ID: "jd", Name: "京东", URL: "https://www.jd.com/", Region: model.RegionDomestic, Enabled: true, IntervalSec: 60, TimeoutMS: 8000, WarnMS: 1000},
-		{ID: "163", Name: "网易", URL: "https://www.163.com/", Region: model.RegionDomestic, Enabled: true, IntervalSec: 60, TimeoutMS: 8000, WarnMS: 1000},
-		{ID: "bilibili", Name: "哔哩哔哩", URL: "https://www.bilibili.com/", Region: model.RegionDomestic, Enabled: true, IntervalSec: 60, TimeoutMS: 8000, WarnMS: 1000},
-		{ID: "qqmail", Name: "QQ邮箱", URL: "https://mail.qq.com/", Region: model.RegionDomestic, Enabled: true, IntervalSec: 60, TimeoutMS: 8000, WarnMS: 1000},
-		{ID: "baidu", Name: "百度", URL: "https://www.baidu.com/", Region: model.RegionDomestic, Enabled: true, IntervalSec: 60, TimeoutMS: 8000, WarnMS: 1000},
-		{ID: "google", Name: "Google", URL: "https://www.google.com/generate_204", Region: model.RegionOverseas, Enabled: true, IntervalSec: 120, TimeoutMS: 12000, WarnMS: 3000},
-		{ID: "github", Name: "GitHub", URL: "https://github.com/", Region: model.RegionOverseas, Enabled: true, IntervalSec: 120, TimeoutMS: 12000, WarnMS: 3000},
-		{ID: "youtube", Name: "YouTube", URL: "https://www.youtube.com/", Region: model.RegionOverseas, Enabled: true, IntervalSec: 120, TimeoutMS: 12000, WarnMS: 3000},
-		{ID: "x", Name: "X", URL: "https://x.com/", Region: model.RegionOverseas, Enabled: true, IntervalSec: 120, TimeoutMS: 12000, WarnMS: 3000},
+		domesticTarget("bilibili", "哔哩哔哩", PresetBilibiliURL),
+		domesticTarget("weixin", "微信", "https://weixin.qq.com/"),
+		domesticTarget("douyin", "抖音", "https://www.douyin.com/"),
+		domesticTarget("jd", "京东", "https://www.jd.com/"),
+		domesticTarget("163", "网易", "https://www.163.com/"),
+		domesticTarget("qqmail", "QQ邮箱", "https://mail.qq.com/"),
+		domesticTarget("baidu", "百度", "https://www.baidu.com/"),
+		overseasTarget("google", "Google", "https://www.google.com/generate_204"),
+		overseasTarget("github", "GitHub", "https://github.com/"),
+		overseasTarget("youtube", "YouTube", "https://www.youtube.com/"),
+		overseasTarget("x", "X", "https://x.com/"),
+		overseasTarget("gemini", "Gemini", "https://gemini.google.com/"),
 	}
+}
+
+// presetBackfillTargets 需要在既有 SQLite 数据库上幂等补齐的新增内置预设
+func presetBackfillTargets() []model.Target {
+	return []model.Target{
+		domesticTarget("weixin", "微信", "https://weixin.qq.com/"),
+		domesticTarget("douyin", "抖音", "https://www.douyin.com/"),
+		overseasTarget("gemini", "Gemini", "https://gemini.google.com/"),
+	}
+}
+
+// normalizeTargetURL 归一化目标 URL（scheme/host 小写、去末尾斜杠、忽略 query/fragment），
+// 用于按 URL 幂等匹配内置预设。
+func normalizeTargetURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return strings.TrimRight(strings.ToLower(s), "/")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Host)
+	path := strings.TrimRight(u.Path, "/")
+	return scheme + "://" + host + path
+}
+
+// ensureBilibiliFirstDomestic 将 Bilibili 稳定移动到国内目标组首位（其他目标相对顺序不变）
+func ensureBilibiliFirstDomestic(targets []model.Target) ([]model.Target, bool) {
+	want := normalizeTargetURL(PresetBilibiliURL)
+	idx := -1
+	for i, t := range targets {
+		if t.Region == model.RegionDomestic && normalizeTargetURL(t.URL) == want {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return targets, false
+	}
+	// 找到第一个国内目标位置；若 Bilibili 已在其位则无需移动
+	firstDomestic := -1
+	for i, t := range targets {
+		if t.Region == model.RegionDomestic {
+			firstDomestic = i
+			break
+		}
+	}
+	if firstDomestic == -1 || firstDomestic == idx {
+		return targets, false
+	}
+	item := targets[idx]
+	out := make([]model.Target, 0, len(targets))
+	out = append(out, targets[:firstDomestic]...)
+	out = append(out, item)
+	out = append(out, targets[firstDomestic:idx]...)
+	out = append(out, targets[idx+1:]...)
+	return out, true
 }
 
 var (
@@ -411,6 +483,107 @@ func (m *Manager) Get() *Settings {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.current.Clone()
+}
+
+// EnsurePresetTargets 幂等补齐内置预设与默认排序（用于已有 SQLite 数据库的平滑升级）：
+//   - 按 URL 归一化检查微信 / 抖音 / Gemini 是否已存在，不存在则补插（ID 冲突时自动生成唯一 ID）；
+//   - 确保 Bilibili 位于国内组首位（稳定移动，不改变其他目标相对顺序）；
+//   - 不修改用户已自定义编辑或手动添加的其他目标；
+//   - 无变化时不写库，可安全重复调用。
+func (m *Manager) EnsurePresetTargets() (bool, error) {
+	next := m.Get()
+	changed := false
+
+	// 1) 先将 Bilibili 稳定移动到国内组首位（作为后续国内预设的插入锚点）
+	if moved, ok := ensureBilibiliFirstDomestic(next.Targets); ok {
+		next.Targets = moved
+		changed = true
+	}
+
+	existingURL := map[string]bool{}
+	usedIDs := map[string]bool{}
+	for _, t := range next.Targets {
+		existingURL[normalizeTargetURL(t.URL)] = true
+		usedIDs[t.ID] = true
+	}
+	backfilledDomestic := map[string]bool{}
+	// 2) 按组补齐新增预设：国内预设（微信/抖音）紧跟在 Bilibili 之后并保持顺序，
+	//    海外预设（Gemini）插入到海外组末尾；用户既有目标相对顺序不变
+	for _, preset := range presetBackfillTargets() {
+		if existingURL[normalizeTargetURL(preset.URL)] {
+			continue
+		}
+		p := preset
+		if usedIDs[p.ID] {
+			for i := 2; ; i++ {
+				cand := fmt.Sprintf("%s-%d", p.ID, i)
+				if !usedIDs[cand] {
+					p.ID = cand
+					break
+				}
+			}
+		}
+		usedIDs[p.ID] = true
+		existingURL[normalizeTargetURL(p.URL)] = true
+
+		if p.Region == model.RegionDomestic {
+			pos := -1
+			for i, t := range next.Targets {
+				if normalizeTargetURL(t.URL) == normalizeTargetURL(PresetBilibiliURL) {
+					pos = i + 1
+					for pos < len(next.Targets) && backfilledDomestic[next.Targets[pos].ID] {
+						pos++
+					}
+					break
+				}
+			}
+			if pos < 0 {
+				// 用户已删除 Bilibili：追加到国内组末尾
+				pos = lastIndexRegion(next.Targets, model.RegionDomestic) + 1
+			}
+			next.Targets = insertTargetAt(next.Targets, pos, p)
+			backfilledDomestic[p.ID] = true
+		} else {
+			// 海外预设插入到海外组末尾（无海外目标时追加到列表末尾）
+			pos := lastIndexRegion(next.Targets, model.RegionOverseas) + 1
+			next.Targets = insertTargetAt(next.Targets, pos, p)
+		}
+		changed = true
+	}
+
+	if !changed {
+		return false, nil
+	}
+	if _, err := m.Update(next); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// lastIndexRegion 返回指定区域目标在列表中的最后索引（不存在返回 -1）
+func lastIndexRegion(targets []model.Target, region string) int {
+	idx := -1
+	for i, t := range targets {
+		if t.Region == region {
+			idx = i
+		}
+	}
+	return idx
+}
+
+// insertTargetAt 在指定位置插入目标（越界则追加到末尾）
+func insertTargetAt(targets []model.Target, pos int, t model.Target) []model.Target {
+	if pos < 0 {
+		pos = 0
+	}
+	if pos > len(targets) {
+		pos = len(targets)
+	}
+	out := make([]model.Target, 0, len(targets)+1)
+	out = append(out, targets[:pos]...)
+	out = append(out, t)
+	out = append(out, targets[pos:]...)
+	return out
 }
 
 // Update 归一化、校验并持久化新设置

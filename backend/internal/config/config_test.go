@@ -20,8 +20,8 @@ func newTestStore(t *testing.T) *store.Store {
 
 func TestDefaultsContainsExpectedTargets(t *testing.T) {
 	s := Defaults()
-	if len(s.Targets) < 9 {
-		t.Fatalf("默认目标数量不足: %d", len(s.Targets))
+	if len(s.Targets) != 12 {
+		t.Fatalf("默认目标数量应为 12（国内 7 + 海外 5），实际: %d", len(s.Targets))
 	}
 	if err := s.Validate(); err != nil {
 		t.Fatalf("默认配置应通过校验: %v", err)
@@ -30,9 +30,35 @@ func TestDefaultsContainsExpectedTargets(t *testing.T) {
 	for _, tg := range s.Targets {
 		ids[tg.ID] = true
 	}
-	for _, want := range []string{"jd", "163", "bilibili", "qqmail", "baidu", "google", "github", "youtube", "x"} {
+	for _, want := range []string{"bilibili", "weixin", "douyin", "jd", "163", "qqmail", "baidu", "google", "github", "youtube", "x", "gemini"} {
 		if !ids[want] {
 			t.Errorf("缺少默认目标 %s", want)
+		}
+	}
+	// 国内默认排序：Bilibili 置顶，其次微信、抖音，其余国内站点顺延
+	domesticOrder := []string{}
+	for _, tg := range s.Targets {
+		if tg.Region == "domestic" {
+			domesticOrder = append(domesticOrder, tg.ID)
+		}
+	}
+	wantOrder := []string{"bilibili", "weixin", "douyin", "jd", "163", "qqmail", "baidu"}
+	if len(domesticOrder) != len(wantOrder) {
+		t.Fatalf("国内目标数量错误: %v", domesticOrder)
+	}
+	for i := range wantOrder {
+		if domesticOrder[i] != wantOrder[i] {
+			t.Errorf("国内目标排序错误：want %v, got %v", wantOrder, domesticOrder)
+			break
+		}
+	}
+	urls := map[string]bool{}
+	for _, tg := range s.Targets {
+		urls[normalizeTargetURL(tg.URL)] = true
+	}
+	for _, u := range []string{"https://weixin.qq.com", "https://www.douyin.com", "https://gemini.google.com"} {
+		if !urls[u] {
+			t.Errorf("缺少新增默认预设 %s", u)
 		}
 	}
 	if s.Thresholds.CooldownSec != 300 || s.Storage.ProbeRetentionDays != 7 || s.Storage.MaxReports != 100 {

@@ -128,6 +128,8 @@ export function faultModelLabel(model: string): string {
     BYPASS_RULE_MISSING: '绕过规则丢失',
     ASYM_ROUTING: '非对称路由',
     PROXY_OR_RULE: '代理/分流故障',
+    BT_TRACKER_NOISE: 'BT Tracker 噪音',
+    HEALTHY: '链路健康',
     UNKNOWN: '待定',
   }
   return map[model] ?? model

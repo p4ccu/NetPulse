@@ -72,6 +72,9 @@ func (t *traceTimes) snapshot() traceSnapshot {
 	}
 }
 
+// probeUserAgent 使用常规现代浏览器 UA，避免微信/抖音等站点直接拦截探测请求
+const probeUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
 // ProbeURL 对单个 URL 发起一次完整拨测，直连（不使用环境代理与连接复用）
 func ProbeURL(ctx context.Context, rawURL string, timeout time.Duration) model.ProbeResult {
 	start := time.Now()
@@ -128,11 +131,10 @@ func ProbeURL(ctx context.Context, rawURL string, timeout time.Duration) model.P
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   timeout,
+		// 不跟随重定向：仅对首跳做完整五段计时；301/302/307/308 视为可达（success=true），
+		// 避免 gemini.google.com / douyin.com / weixin.qq.com 未登录跳转被误报 HTTP_ERROR
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("too many redirects")
-			}
-			return nil
+			return http.ErrUseLastResponse
 		},
 	}
 
@@ -142,8 +144,9 @@ func ProbeURL(ctx context.Context, rawURL string, timeout time.Duration) model.P
 		res.ErrorMsg = err.Error()
 		return res
 	}
-	req.Header.Set("User-Agent", "NetPulse-Probe/1.0")
-	req.Header.Set("Accept", "*/*")
+	req.Header.Set("User-Agent", probeUserAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	req.Header.Set("Cache-Control", "no-cache")
 
 	resp, err := client.Do(req)
@@ -155,7 +158,8 @@ func ProbeURL(ctx context.Context, rawURL string, timeout time.Duration) model.P
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 		_ = resp.Body.Close()
 		res.HTTPStatus = resp.StatusCode
-		res.Success = resp.StatusCode < 400
+		// 2xx 与 3xx（重定向）均判定为连通成功；4xx/5xx 才记为 HTTP_ERROR
+		res.Success = resp.StatusCode >= 200 && resp.StatusCode < 400
 		if !res.Success {
 			res.ErrorType = model.ErrHTTPError
 			res.ErrorMsg = fmt.Sprintf("http status %d", resp.StatusCode)

@@ -64,6 +64,10 @@ func Judge(ev *Evidence) model.Conclusion {
 	}
 
 	best := verdict{model: "UNKNOWN", title: "未匹配到明确的故障模型", rootCause: "证据不足或故障未复现，建议结合报告明细人工判断", severity: "info"}
+	// HEALTHY 健康终态：拨测成功且未超阈值，且除 BT Tracker 噪音外无任何达阈值的故障模型
+	if healthy := healthyConclusion(ev, verdicts); healthy != nil {
+		return *healthy
+	}
 	for _, v := range verdicts {
 		if v.score > best.score {
 			best = v
@@ -80,7 +84,7 @@ func Judge(ev *Evidence) model.Conclusion {
 			rootCause: "证据不足或故障未复现，建议结合报告明细人工判断",
 			severity:  "info",
 			evidence:  genericEvidence(ev),
-			recs:      genericRecommendations(),
+			recs:      genericRecommendations(ev),
 		}
 	}
 
@@ -88,7 +92,7 @@ func Judge(ev *Evidence) model.Conclusion {
 		best.evidence = genericEvidence(ev)
 	}
 	if len(best.recs) == 0 {
-		best.recs = genericRecommendations()
+		best.recs = genericRecommendations(ev)
 	}
 	return model.Conclusion{
 		FaultModel:      best.model,
@@ -144,10 +148,89 @@ func genericEvidence(ev *Evidence) []string {
 	return out
 }
 
-func genericRecommendations() []string {
-	return []string{
+// sshProbeEnabled 判断 SSH 探针是否已启用/已有输出（动态建议时避免已开启仍提示开启）
+func sshProbeEnabled(ev *Evidence) bool {
+	return ev != nil && ev.SSH != nil && (ev.SSH.Enabled || ev.SSH.OK)
+}
+
+// healthyConclusion 拨测成功、未超区域阈值、且除 BT Tracker 噪音外无达阈值故障模型时，
+// 输出 HEALTHY（链路健康，置信度 95%）终态，替代原先的 UNKNOWN。
+func healthyConclusion(ev *Evidence, verdicts []verdict) *model.Conclusion {
+	p := ev.Probe
+	if p == nil || !p.Success || p.HTTPStatus <= 0 {
+		return nil
+	}
+	warn := float64(ev.WarnMS)
+	if warn <= 0 {
+		if ev.Region == model.RegionOverseas {
+			warn = 3000
+		} else {
+			warn = 1000
+		}
+	}
+	if p.TotalMS > warn {
+		return nil
+	}
+	for _, v := range verdicts {
+		if v.model == "BT_TRACKER_NOISE" {
+			continue
+		}
+		if v.score >= 20 {
+			return nil
+		}
+	}
+	evidence := []string{
+		fmt.Sprintf("拨测成功（HTTP %d），总耗时 %.0fms 未超过阈值 %.0fms", p.HTTPStatus, p.TotalMS, warn),
+	}
+	if p.IsFakeIP {
+		evidence = append(evidence, fmt.Sprintf("Fake-IP 生效（%s），DNS %.0fms / TCP %.0fms / TLS %.0fms / TTFB %.0fms 均在正常范围",
+			orNone(p.RemoteIP), p.DNSMS, p.TCPMS, p.TLSMS, p.TTFBMS))
+	} else if p.RemoteIP != "" {
+		evidence = append(evidence, fmt.Sprintf("目标 IP %s，DNS %.0fms / TCP %.0fms / TLS %.0fms", p.RemoteIP, p.DNSMS, p.TCPMS, p.TLSMS))
+	}
+	if ev.DNS != nil && ev.DNS.Summary != "" {
+		evidence = append(evidence, "DNS："+ev.DNS.Summary)
+	}
+	if ev.Ping != nil && len(ev.Ping.Results) > 0 && ev.Ping.Summary != "" {
+		evidence = append(evidence, "局域网："+ev.Ping.Summary)
+	}
+	if ev.Tcpdump != nil && ev.Tcpdump.Available && ev.Tcpdump.Pattern != "" {
+		evidence = append(evidence, "抓包："+ev.Tcpdump.Pattern)
+	}
+	if ev.SSH != nil && ev.SSH.Enabled && ev.SSH.OK {
+		evidence = append(evidence, fmt.Sprintf("SSH 探针：conntrack 使用率 %.1f%%；%s", ev.SSH.ConntrackUsagePct, keywordsSummary(ev.SSH)))
+	}
+	recs := []string{"当前链路健康，无需修复；建议保持现有配置并持续观察趋势图与状态色块"}
+	// 允许少量 BT Tracker 噪音：附注中顺带提示清理，不改变 HEALTHY 结论
+	if c := ev.Clash; c != nil && c.OK && (c.BTTrackerTimeoutCount > 0 || c.ConnectionRefusedCount > 0) {
+		evidence = append(evidence, fmt.Sprintf("附注：OpenClash 日志存在 BT Tracker 噪音（Tracker 超时 %d 条 / connection refused %d 条），属外部对端不可达，非本地拥塞",
+			c.BTTrackerTimeoutCount, c.ConnectionRefusedCount))
+		recs = append(recs, "可在 BT 客户端清理失效 Tracker 以减少无效超时日志（不影响当前连通性）")
+	}
+	if sshProbeEnabled(ev) {
+		recs = append(recs, "SSH 探针已启用，可展开 Stage 5 查看 conntrack 与 fw4 链证据")
+	}
+	return &model.Conclusion{
+		FaultModel:      "HEALTHY",
+		Title:           "链路健康",
+		RootCause:       "拨测成功且各诊断阶段无实质异常，当前网络链路健康",
+		Severity:        "ok",
+		Confidence:      0.95,
+		Summary:         fmt.Sprintf("根因判定：拨测成功、各诊断阶段正常（置信度 95%%）。核心证据：%s", strings.Join(limitStrings(evidence, 3), "；")),
+		Evidence:        evidence,
+		Recommendations: recs,
+	}
+}
+
+func genericRecommendations(ev *Evidence) []string {
+	recs := []string{
 		"在 Web 概览页观察该目标的近 20 次状态色块，确认故障是偶发还是持续",
 		"检查 OpenClash 的当前节点延迟与策略组选择，必要时切换节点后复测",
-		"若反复出现，请同时开启设置页的软路由 SSH 探针以获取防火墙与连接跟踪证据",
 	}
+	if sshProbeEnabled(ev) {
+		recs = append(recs, "SSH 探针已启用：展开 Stage 5 查看 conntrack 使用率与 fw4 链检查结果，据此补充判断")
+	} else {
+		recs = append(recs, "若反复出现，可在设置页开启软路由 SSH 探针（只读）以获取 conntrack 与防火墙链证据")
+	}
+	return recs
 }

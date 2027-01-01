@@ -116,7 +116,8 @@ func TestJudgeRstWithServerDataNotAsym(t *testing.T) {
 	td := &TcpdumpAnalysis{
 		Available: true, Interface: "br0", PacketCount: 27, SynCount: 1, SynAckSeen: true, HandshakeComplete: true,
 		ClientHelloSeen: true, ServerDataPackets: 8, RstSeen: true,
-		Pattern:    "TCP 三次握手完成；服务端有 8 个数据包回包，TLS 层有响应；出现 RST（连接被重置）",
+		RstDirection: "client", RstRelativeMs: 500, RstAfterResponse: true,
+		Pattern:    "TCP 三次握手完成；服务端有 8 个数据包回包，TLS 层有响应；连接正常关闭（客户端 RST）",
 		RetryProbe: &model.ProbeResult{Success: true, HTTPStatus: 200},
 	}
 	ev.Tcpdump = td

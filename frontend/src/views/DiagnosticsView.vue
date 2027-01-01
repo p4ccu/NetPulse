@@ -9,7 +9,8 @@ const router = useRouter()
 const reports = ref<DiagnosticReport[]>([])
 const targets = ref<Overview['targets']>([])
 const selectedTargetId = ref('')
-const domainInput = ref('')
+// 指定域名诊断默认预选国内首选目标 Bilibili
+const domainInput = ref('www.bilibili.com')
 const busy = ref('')
 const error = ref('')
 const running = ref(false)
@@ -30,7 +31,9 @@ async function loadTargets(): Promise<void> {
     const ov = await apiGet<Overview>('/api/overview')
     targets.value = ov.targets ?? []
     if (!selectedTargetId.value && targets.value.length) {
-      selectedTargetId.value = targets.value[0].target.id
+      // 默认预选国内首选 Bilibili（若已被删除则回退到列表第一个）
+      const prefer = targets.value.find((t) => t.target.id === 'bilibili') ?? targets.value[0]
+      selectedTargetId.value = prefer.target.id
     }
   } catch {
     /* 忽略 */
@@ -117,7 +120,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
           <h3 class="text-xs font-semibold">指定域名诊断</h3>
-          <input v-model="domainInput" class="input mt-2 !py-1 !text-xs" placeholder="例如 www.google.com" @keyup.enter="runDomain" />
+          <input v-model="domainInput" class="input mt-2 !py-1 !text-xs" placeholder="例如 www.bilibili.com / www.google.com" @keyup.enter="runDomain" />
           <button class="btn btn-ghost mt-2 w-full" :disabled="running" @click="runDomain">
             {{ busy === 'domain' ? '诊断中…' : '诊断该域名' }}
           </button>

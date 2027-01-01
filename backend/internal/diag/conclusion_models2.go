@@ -46,10 +46,10 @@ func judgeAsym(ev *Evidence) modelVerdict {
 		if td.SynCount > 0 && !td.SynAckSeen && lanPingOK(ev) {
 			m.add(35, "tcpdump：发出 SYN 未收到 SYN-ACK，但局域网网关 Ping 正常，疑似旁路由回包路径不对称")
 		}
-		// 仅当握手后「未收到任何服务端数据」却出现 RST 才计为非对称丢包证据；
-		// 已收到服务端数据后的 RST 多为正常连接关闭（keep-alive/超时回收），不得误判
-		if td.RstSeen && (td.ClientHelloSeen || td.HandshakeComplete) && td.ServerDataPackets == 0 {
-			m.add(20, "tcpdump：握手之后出现 RST（连接被重置）")
+		// 仅「异常 RST」（握手阶段或响应未完成前出现，RstAfterResponse=false）才计为非对称丢包证据；
+		// 探测成功后出现在最后一条服务端回包之后的 RST 属于正常拆链，不得误判
+		if td.RstSeen && !td.RstAfterResponse && (td.ClientHelloSeen || td.HandshakeComplete) {
+			m.add(20, "tcpdump：握手/响应未完成前出现异常 RST（连接被重置）")
 		}
 	}
 	if p := ev.Probe; p != nil && (p.ErrorType == "TLS_EOF" || p.ErrorType == "TLS_HANDSHAKE_TIMEOUT") {

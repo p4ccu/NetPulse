@@ -128,8 +128,8 @@ func TestFunctionalHistoryRanges(t *testing.T) {
 		if resp.Range != rng || resp.BucketSec != wantBucket {
 			t.Errorf("range=%s 聚合桶错误: %+v", rng, resp)
 		}
-		if len(resp.Series) != 9 {
-			t.Errorf("range=%s 应返回 9 条序列: %d", rng, len(resp.Series))
+		if len(resp.Series) != 12 {
+			t.Errorf("range=%s 应返回 12 条序列: %d", rng, len(resp.Series))
 		}
 		if resp.To <= resp.From {
 			t.Errorf("时间范围错误: from=%d to=%d", resp.From, resp.To)
