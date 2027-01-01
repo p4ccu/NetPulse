@@ -56,6 +56,10 @@ services:
       - SETGID
       - NET_RAW
       - NET_ADMIN
+    labels:
+      # Unraid 图标与 WebUI 入口（仓库已内置 512×512 图标 docs/images/icon.png）
+      "net.unraid.docker.icon": "https://raw.githubusercontent.com/llllalex/NetPulse/main/docs/images/icon.png"
+      "net.unraid.docker.webui": "http://[IP]:[PORT:10090]/"
 ```
 
 启动服务：
@@ -102,6 +106,8 @@ docker compose up -d
 ### Unraid / NAS 权限对齐
 
 在 Unraid 环境下，请在 Compose 的 `environment` 中显式设置 `PUID=99`、`PGID=100`、`UMASK=002`，确保与 qBittorrent、Emby 及 SMB 共享目录读写无权限冲突。数据目录建议挂载为 `/mnt/user/Docker/netpulse/data:/app/data`。
+
+仓库已内置 512×512 品牌图标 `docs/images/icon.png`（源文件 `docs/images/icon.svg`），Compose 中的 `net.unraid.docker.icon` 即指向该文件；`net.unraid.docker.webui` 提供 Unraid Docker 页的 WebUI 快捷入口。
 
 ### OpenClash / Mihomo 对接
 
