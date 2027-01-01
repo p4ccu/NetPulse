@@ -23,15 +23,6 @@
   <rect x="8" y="8" width="496" height="496" rx="116" fill="url(#bg)"/>
   <rect x="8" y="8" width="496" height="496" rx="116" fill="url(#glow)"/>
 
-  <!-- 网格装饰 -->
-  <g stroke="#94a3b8" stroke-opacity="0.07" stroke-width="2">
-    <path d="M56 184 H456 M56 256 H456 M56 328 H456"/>
-    <path d="M184 56 V456 M256 56 V456 M328 56 V456"/>
-  </g>
-
-  <!-- 内描边 -->
-  <rect x="24" y="24" width="464" height="464" rx="102" fill="none" stroke="#34d399" stroke-opacity="0.20" stroke-width="3"/>
-
   <!-- 脉冲发光 -->
   <path d="M76 272 H164 L200 190 L262 338 L306 228 L340 272 H436"
         fill="none" stroke="#34d399" stroke-opacity="0.55" stroke-width="42"
