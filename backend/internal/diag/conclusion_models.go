@@ -86,10 +86,10 @@ func judgeDNS(ev *Evidence) modelVerdict {
 		}
 	}
 	if systemFail && d.PublicOK {
-		m.add(60, "系统 DNS 解析超时/失败，但阿里/腾讯公共 DNS 解析正常，问题集中在本地 DNS 链路")
+		m.add(60, "系统 DNS 解析超时/失败，但阿里/腾讯公共 DoH 直连基准解析正常，问题集中在本地 DNS 链路")
 	}
 	if d.SystemSlow {
-		m.add(35, fmt.Sprintf("系统 DNS 解析最高耗时 %.0fms，明显慢于公共 DNS（阈值 %dms），疑似上游 DoH 或旁路由 DNS 缓存慢", sysMaxRTT, ev.Thresholds.DNSSlowMS))
+		m.add(35, fmt.Sprintf("系统 DNS 解析最高耗时 %.0fms，明显慢于公共 DoH 直连基准（阈值 %dms），疑似上游 DoH 或旁路由 DNS 缓存慢", sysMaxRTT, ev.Thresholds.DNSSlowMS))
 	}
 	// 仅存在 IPv6 ULA 不足以判定 DNS 故障：需同时出现 DNS 症状（超时/慢/Fake-IP 未生效/解析失败）
 	if (d.HasULA || ev.IPv6ULADetected) && (systemFail || d.SystemSlow || d.FakeIPNotEffective || !d.SystemOK) {
@@ -112,52 +112,67 @@ func judgeDNS(ev *Evidence) modelVerdict {
 }
 
 // judgeBT BT/P2P 并发拥塞或主路由限流
+// 判定口径（迭代修复后）：
+//   - connectionRefusedCount（对端 RST）与 btTrackerTimeoutCount（失效公网 Tracker 超时）属于噪音，
+//     只作为 info 级提示（见 BT_TRACKER_NOISE），禁止参与本地拥塞 / conntrack 打满判定
+//   - Fake-IP 模式下 tls_ms 包含「旁路由拨号海外节点 + 目标站建连 + TLS 握手」全过程，
+//     海外目标 tls_ms < 1500ms 且 2xx 视为正常冷启动，不判为异常拥塞
 func judgeBT(ev *Evidence) modelVerdict {
 	m := &modelVerdict{}
 	if p := ev.Probe; p != nil {
-		warn := float64(ev.WarnMS)
-		if warn <= 0 {
-			warn = 1000
-		}
-		timeoutLike := !p.Success && (p.ErrorType == "TCP_TIMEOUT" || p.ErrorType == "TLS_HANDSHAKE_TIMEOUT" ||
-			p.ErrorType == "TTFB_TIMEOUT" || p.ErrorType == "TLS_EOF" || p.ErrorType == "UNKNOWN")
-		switch {
-		case p.TCPMS > 0 && p.TCPMS < 50 && (p.TotalMS >= 4500 || timeoutLike):
-			m.add(45, fmt.Sprintf("拨测 TCP 建连仅 %.0fms（链路正常），但总耗时 %.0fms / 错误类型 %s（符合 Mihomo 拨号排队超时特征）",
-				p.TCPMS, p.TotalMS, orNone(p.ErrorType)))
-		case p.TCPMS > 0 && p.TCPMS < 50 && p.TotalMS > warn:
-			m.add(20, fmt.Sprintf("拨测 TCP 建连 %.0fms 正常，但总耗时 %.0fms 超过阈值 %.0fms", p.TCPMS, p.TotalMS, warn))
+		overseas := p.Region == "overseas" || ev.Region == "overseas"
+		// Fake-IP 下海外代理目标的正常冷启动（tls_ms < 1500ms 且成功）不计入拥塞判定
+		fakeIPCaldStartNormal := overseas && p.Success && p.TLSMS > 0 && p.TLSMS < 1500
+		if !fakeIPCaldStartNormal {
+			warn := float64(ev.WarnMS)
+			if warn <= 0 {
+				warn = 1000
+			}
+			timeoutLike := !p.Success && (p.ErrorType == "TCP_TIMEOUT" || p.ErrorType == "TLS_HANDSHAKE_TIMEOUT" ||
+				p.ErrorType == "TTFB_TIMEOUT" || p.ErrorType == "TLS_EOF" || p.ErrorType == "UNKNOWN")
+			switch {
+			case p.TCPMS > 0 && p.TCPMS < 50 && (p.TotalMS >= 4500 || timeoutLike):
+				m.add(45, fmt.Sprintf("拨测 TCP 建连仅 %.0fms（Fake-IP 下为局域网到旁路由本地端口耗时），但总耗时 %.0fms / 错误类型 %s（符合 Mihomo 拨号排队超时特征）",
+					p.TCPMS, p.TotalMS, orNone(p.ErrorType)))
+			case p.TCPMS > 0 && p.TCPMS < 50 && p.TotalMS > warn:
+				// 仅「略微超出阈值」属于弱信号（15 分，单独不足以达 20 分阈值判定 BT_CONGESTION）
+				m.add(15, fmt.Sprintf("拨测 TCP 建连 %.0fms 正常，但总耗时 %.0fms 超过阈值 %.0fms（Fake-IP 下 tls_ms 含旁路由拨号+远端建连全过程）",
+					p.TCPMS, p.TotalMS, warn))
+			}
 		}
 	}
 	if td := ev.Tcpdump; td != nil && td.Available {
-		if len(td.SynRetransmitIntervalsMS) > 0 || (td.SynCount > 1 && !td.SynAckSeen) {
-			m.add(35, fmt.Sprintf("tcpdump 捕获到 SYN 重传（间隔 %s ms），是否收到 SYN-ACK=%v",
+		// 仅符合 TCP RTO 退避特征的间隔（≥500ms，典型 1s/3s）才可作为丢包重传证据；
+		// 毫秒级快速 SYN 重发（如本地重试/多连接）不构成拥塞依据
+		if hasRTOInterval(td.SynRetransmitIntervalsMS) || (td.SynCount > 1 && !td.SynAckSeen) {
+			m.add(35, fmt.Sprintf("tcpdump 捕获到 SYN 重传（间隔 %s ms，符合 TCP RTO 退避特征），是否收到 SYN-ACK=%v",
 				joinFloats(td.SynRetransmitIntervalsMS), td.SynAckSeen))
 		}
 	}
 	if c := ev.Clash; c != nil && c.OK {
 		if c.HighPortSuspicious {
+			ipText := c.TopSuspiciousIP
+			if ipText == "" && len(c.SuspiciousHighPortIPs) > 0 {
+				ipText = c.SuspiciousHighPortIPs[0]
+			}
 			m.add(40, fmt.Sprintf("OpenClash 中源 IP %s 存在 %d 条非 80/443 高端口连接（阈值 %d），疑似 BT/P2P 并发风暴",
-				c.TopSuspiciousIP, c.TopSuspiciousHighPort, ev.Thresholds.P2PHighPortThreshold))
+				orNone(ipText), c.TopSuspiciousHighPort, ev.Thresholds.P2PHighPortThreshold))
 		}
 		if c.TotalConnections >= ev.Thresholds.TotalConnThreshold {
 			m.add(20, fmt.Sprintf("OpenClash 当前总连接数 %d，超过阈值 %d", c.TotalConnections, ev.Thresholds.TotalConnThreshold))
 		}
-		if c.IOTimeoutCount >= 3 {
-			m.add(25, fmt.Sprintf("最近 %d 秒 OpenClash warning 日志出现 %d 条 i/o timeout",
-				ev.Thresholds.WarningLookbackSec, c.IOTimeoutCount))
+		if c.BusinessTimeoutCount >= 3 {
+			m.add(20, fmt.Sprintf("最近 %d 秒 OpenClash 出现 %d 条业务 i/o timeout（已剔除 BT Tracker 噪音）",
+				ev.Thresholds.WarningLookbackSec, c.BusinessTimeoutCount))
 		}
-		if c.ConnectionRefusedCount >= 2 {
-			m.add(15, fmt.Sprintf("最近 %d 秒 OpenClash 日志出现 %d 条 connection refused",
-				ev.Thresholds.WarningLookbackSec, c.ConnectionRefusedCount))
-		}
+		// 注意：ConnectionRefusedCount 与 BTTrackerTimeoutCount 不参与本地拥塞判定（仅 info 级提示）
 	}
 	if m.score >= 20 {
 		m.recs = append(m.recs,
 			"在 OpenClash「连接」页定位高并发源 IP，暂停该设备的 BT/P2P 下载任务后立即复测",
 			"为 BT 客户端设置全局连接数上限与限速，避免打满连接跟踪表",
 			"确认 BT 流量走直连（绕过 OpenClash），必要时在 fw4 中恢复 Bypass 规则",
-			"适当提高主路由/旁路由的 nf_conntrack_max，或开启硬件 NAT 卸载（Flow Offloading）")
+			"如确有必要，适当提高主路由/旁路由的 nf_conntrack_max（修改后需重启生效）；切勿在透明代理网关上启用会绕过 nftables 重定向的加速功能")
 	}
 	return *m
 }

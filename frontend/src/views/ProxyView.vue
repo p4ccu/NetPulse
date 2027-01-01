@@ -4,6 +4,19 @@ import { apiGet, apiSend, type ClashSnapshot, type LookupResult, type Settings }
 import { onLive } from '../composables/useLive'
 import { delayClass, fmtBytes, fmtSpeed, timeAgo } from '../utils/format'
 
+function fmtRate(bps: number | undefined | null): string {
+  const v = Math.max(0, bps ?? 0)
+  if (v < 1024) return `${Math.round(v)} B/s`
+  const units = ['KB/s', 'MB/s', 'GB/s', 'TB/s']
+  let val = v / 1024
+  let i = 0
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024
+    i++
+  }
+  return `${val.toFixed(1)} ${units[i]}`
+}
+
 const snap = ref<ClashSnapshot | null>(null)
 const settings = ref<Settings | null>(null)
 const lookupDomain = ref('')
@@ -104,7 +117,9 @@ const logs = computed(() => {
       <div class="card p-4">
         <span class="card-title">活跃连接</span>
         <div class="mt-2 text-2xl font-semibold tracking-tight">{{ snap?.totalConnections ?? 0 }}</div>
-        <div class="mt-2 text-xs muted">网页(80/443) {{ snap?.webConnections ?? 0 }} · 高端口 {{ snap?.highPortConnections ?? 0 }}</div>
+        <div class="mt-2 text-xs muted">
+          网页(80/443) {{ snap?.webConnections ?? 0 }} · 高端口 {{ snap?.highPortConnections ?? 0 }} · 其他 {{ snap?.otherConnections ?? 0 }}
+        </div>
       </div>
       <div class="card p-4">
         <span class="card-title">实时速率</span>
@@ -148,7 +163,9 @@ const logs = computed(() => {
       <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 class="text-sm font-semibold">连接数按局域网源 IP 排行（Top 10）</h2>
-          <p class="text-[11px] muted">高端口连接 ≥ {{ highPortThreshold }} 条会被高亮，用于识别 BT/P2P 并发风暴</p>
+          <p class="text-[11px] muted">
+            高端口连接 ≥ {{ highPortThreshold }} 条会被高亮；「累计」为连接历史累计字节（≠ 瞬时压力），实时压力以「实时速率」列为准
+          </p>
         </div>
       </div>
       <div class="overflow-x-auto">
@@ -159,8 +176,10 @@ const logs = computed(() => {
               <th class="text-right">总连接</th>
               <th class="text-right">网页连接</th>
               <th class="text-right">高端口连接</th>
-              <th class="text-right">上传</th>
-              <th class="text-right">下载</th>
+              <th class="text-right">其他</th>
+              <th class="text-right">实时速率 (↑ / ↓)</th>
+              <th class="text-right">累计上传</th>
+              <th class="text-right">累计下载</th>
               <th>示例主机</th>
             </tr>
           </thead>
@@ -177,12 +196,14 @@ const logs = computed(() => {
               <td class="text-right font-mono">{{ t.total }}</td>
               <td class="text-right font-mono">{{ t.web }}</td>
               <td class="text-right font-mono" :class="t.highPort >= highPortThreshold ? 'text-rose-600 dark:text-rose-400' : ''">{{ t.highPort }}</td>
-              <td class="text-right font-mono">{{ fmtBytes(t.upload) }}</td>
-              <td class="text-right font-mono">{{ fmtBytes(t.download) }}</td>
-              <td class="max-w-[220px] truncate text-[11px] muted">{{ (t.hosts ?? []).join(', ') || '—' }}</td>
+              <td class="text-right font-mono">{{ t.other ?? 0 }}</td>
+              <td class="text-right font-mono text-emerald-600 dark:text-emerald-400">↑ {{ fmtRate(t.upRateBps) }} / ↓ {{ fmtRate(t.downRateBps) }}</td>
+              <td class="text-right font-mono muted">{{ fmtBytes(t.upload) }}</td>
+              <td class="text-right font-mono muted">{{ fmtBytes(t.download) }}</td>
+              <td class="max-w-[200px] truncate text-[11px] muted">{{ (t.hosts ?? []).join(', ') || '—' }}</td>
             </tr>
             <tr v-if="!topTalkers.length">
-              <td colspan="7" class="py-4 text-center muted">暂无连接数据</td>
+              <td colspan="9" class="py-4 text-center muted">暂无连接数据</td>
             </tr>
           </tbody>
         </table>

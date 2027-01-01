@@ -30,7 +30,7 @@ function emptySettings(): Settings {
     llm: { enabled: false, baseUrl: 'https://api.openai.com/v1', apiKey: '', model: 'gpt-4o-mini' },
     notify: { enabled: false, webhookUrl: '', barkUrl: '', feishuUrl: '', onAutoDiagnosis: true },
     storage: { probeRetentionDays: 7, maxReports: 100 },
-    diagnostics: { autoEnabled: true, tcpdumpEnabled: true, tcpdumpSeconds: 6, tcpdumpMaxPackets: 200 },
+    diagnostics: { autoEnabled: true, tcpdumpEnabled: true, tcpdumpSeconds: 6, tcpdumpMaxPackets: 200, tcpdumpInterface: '' },
   }
 }
 
@@ -180,8 +180,14 @@ onMounted(load)
         <div class="mt-3 grid grid-cols-2 gap-3">
           <div><label class="label">抓包时长 (s)</label><input v-model.number="form.diagnostics.tcpdumpSeconds" type="number" min="2" max="20" class="input" /></div>
           <div><label class="label">最大包数</label><input v-model.number="form.diagnostics.tcpdumpMaxPackets" type="number" min="20" max="2000" class="input" /></div>
+          <div class="col-span-2">
+            <label class="label">抓包网卡接口（留空自动用 `ip route get` 识别出站接口，如 br0 / eth0）</label>
+            <input v-model.trim="form.diagnostics.tcpdumpInterface" class="input font-mono" placeholder="留空 = 自动识别" />
+          </div>
         </div>
-        <p class="mt-2 text-[11px] muted">抓包需要容器具备 NET_RAW 权限；缺失时会优雅降级并提示，不影响其他阶段。</p>
+        <p class="mt-2 text-[11px] muted">
+          抓包需要容器具备 NET_RAW 权限；缺失时会优雅降级并提示，不影响其他阶段。单接口抓包可避免同一报文在 br0/eth0 上重复出现。
+        </p>
       </div>
 
       <div class="card p-4">

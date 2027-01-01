@@ -38,6 +38,20 @@
 | TP-FE-001 | REQ-前端 | 正向 | 格式化工具：耗时/字节/速率/百分比/错误分类/状态映射/相对时间 | 输出与边界值正确 | `frontend/src/utils/format.test.ts` | 通过 |
 | TP-FE-002 | REQ-前端 | 环境 | 前端构建产物完整（index.html 引用资源存在、JS 体积正常、favicon 存在） | smoke 脚本退出码 0 | `frontend/scripts/smoke.mjs` | 通过 |
 | TP-FE-003 | REQ-前端 | 前后端联动 | 浏览器端到端：总览卡片/趋势图渲染、一键全面体检→报告详情、阶段证据展开、无控制台错误 | 页面渲染与交互正常 | 人工 Playwright 验证（见 test-report 备注） | 通过 |
+| TP-031 | REQ-迭代1 DNS DoH | 正向/异常 | 公共 DoH 基准：目标均为 HTTPS/443（无 53 端口）、RFC 8484 wireformat 解析、失败回退 JSON API、全失败/SKIPPED 分支 | 解析结果与 Note（DoH 直连基准）正确 | `backend/internal/diag/dns_doh_test.go` | 通过 |
+| TP-032 | REQ-迭代1 DNS DoH | 正向/边界 | DoH 基准参与分类：Fake-IP 系统解析 vs DoH 真实 IP 摘要、Fake-IP 不误报、SystemSlow 仅当系统慢于 DoH（含 TLS 开销） | 分类标志与摘要正确 | `dns_doh_test.go::TestClassifyDNS*` | 通过 |
+| TP-033 | REQ-迭代2 口径 | 正向/边界 | 连接三分类守恒：web/highPort/other 之和 == total，代理控制端口（7890/7892/9090 等）归 other | 计数守恒且分类正确 | `backend/internal/clash/rules_test.go::TestConnectionClass/TestAggregateConnections` | 通过 |
+| TP-034 | REQ-迭代2 速率 | 正向/边界 | Top IP 实时速率：两次采样差值计算 upRateBps/downRateBps、缺失 IP 为 0、计数回退钳制为 0 | 速率计算与钳制正确 | `rules_test.go::TestApplyPerIPRates` | 通过 |
+| TP-035 | REQ-迭代2 日志 | 正向/异常 | warning 分类去重：业务超时 / BT Tracker 超时（1337/6969/2710/2095/6881-6889 或域名关键字）/ connection refused；业务样本前 10 去重、噪音摘要前 5 带重复次数 | 计数与样本聚合正确 | `backend/internal/diag/clash_logs_test.go` | 通过 |
+| TP-036 | REQ-迭代3 tcpdump | 正向/回归 | 带接口前缀（`br0 Out IP ...`）真实样本解析、多接口重复报文去重、IPv6 与 Flags 变体、`ip route get` 提取 dev、手动接口覆盖与非法接口名拦截 | packetCount/synCount/synAck/ClientHello 统计正确（不再出现 raw 有包统计为 0） | `backend/internal/diag/capture_interface_test.go` | 通过 |
+| TP-037 | REQ-迭代4 交叉否决 | 回归 | conntrack 12.8% + 161 条 tracker refused + 40 条 tracker timeout + retryProbe 200 OK → 断言不再判为 BT_CONGESTION，输出 BT_TRACKER_NOISE（info）并给出清理 Tracker 建议 | FaultModel=BT_TRACKER_NOISE、severity=info、证据含交叉否决说明 | `backend/internal/diag/judge_veto_test.go::TestJudgeVetoBTCongestionByConntrackLANRetry` | 通过 |
+| TP-038 | REQ-迭代4 规则 | 正向/边界 | conntrack 90% 时不否决仍判 BT_CONGESTION；Fake-IP 海外 tls_ms<1500ms 且 200 OK 不判拥塞；无 conntrack 时仅 refused/tracker 噪音不判 BT_CONGESTION | 判定符合新口径 | `judge_veto_test.go` 其余用例 | 通过 |
+| TP-042 | REQ-迭代4 规则 | 边界 | 已收到服务端数据后的 RST（正常连接关闭）不计入 ASYM_ROUTING，抓包阶段也不告警 | 不判 ASYM_ROUTING 且 stage4 状态非 warning | `judge_veto_test.go::TestJudgeRstWithServerDataNotAsym` | 通过 |
+| TP-043 | REQ-迭代3/4 | 边界/回归 | SYN 重传仅按同一四元组识别；仅 ≥500ms（RTO 退避 1s/3s）的间隔可作为拥塞证据；54ms 快速重发、不同源端口连接不判 BT_CONGESTION；弱超阈值（+15）单独不成立结论 | 判定与解析均不误报 | `capture_interface_test.go::TestAnalyzeCaptureDifferentSrcPortNotRetransmit/TestAnalyzeCaptureSameTupleFastResend`、`judge_veto_test.go::TestJudgeFastSynResendNotRTO` | 通过 |
+| TP-039 | REQ-迭代4 建议 | 正向 | 修复建议中彻底移除「Flow Offloading / 开启硬件 NAT」错误建议 | 建议列表不含该文案 | `backend/internal/diag/judge_test.go`、`judge_veto_test.go` | 通过 |
+| TP-040 | REQ-迭代5 AI | 正向 | LLM 系统提示与结构化 JSON 注入 fake-ip-mix / Bypass BT TCP / 累计字节 vs 实时速率 / 分类样本说明；剔除 rawLines、warningsRelated 但保留 businessTimeoutSamples/noiseSamples | 请求体包含全部环境事实与分类字段 | `backend/internal/llm/llm_test.go` | 通过 |
+| TP-041 | REQ-迭代3 配置 | 边界 | 抓包接口名归一化：合法名保留、非法/注入字符清空回退自动识别 | 归一化行为正确 | `backend/internal/config/config_test.go::TestNormalizeTcpdumpInterface` | 通过 |
+| TP-FE-004 | REQ-迭代6 前端 | 正向 | 修复建议单序号（ul + list-none + 自定义徽章）；Stage3 三分类/实时速率/业务样本/噪音摘要展示；Stage4 接口徽章；DNS DoH 方法与备注展示；设置页抓包接口输入 | `npm run build`（含 vue-tsc）通过，页面结构正确 | `npm run build` + 人工检查 | 通过 |
 
 ## 覆盖维度自检
 - [x] 正向路径

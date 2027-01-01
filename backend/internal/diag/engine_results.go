@@ -42,11 +42,36 @@ func clashStageResult(c *ClashStageData, dur time.Duration) model.StageResult {
 		status = "skipped"
 	case c.Error != "":
 		status = "failed"
-	case c.HighPortSuspicious || len(c.MisconfiguredGroups) > 0 || c.IOTimeoutCount >= 3 || c.ConnectionRefusedCount >= 2:
+	// 仅真实业务问题触发 warning：高并发高端口超阈值 / 直连组误选 / 业务超时（已剔除 BT Tracker 与 refused 噪音）
+	case c.HighPortSuspicious || len(c.MisconfiguredGroups) > 0 || c.BusinessTimeoutCount >= 3:
 		status = "warning"
 	}
 	var raw strings.Builder
+	if len(c.BusinessTimeoutSamples) > 0 {
+		raw.WriteString("## 业务超时样本（去重后前 10 条）\n")
+		for _, s := range c.BusinessTimeoutSamples {
+			if s.Count > 1 {
+				raw.WriteString(fmt.Sprintf("(×%d) ", s.Count))
+			}
+			raw.WriteString(s.Payload + "\n")
+		}
+	}
+	if len(c.NoiseSamples) > 0 {
+		raw.WriteString("## BT Tracker / connection refused 噪音摘要（前 5 条，含重复次数）\n")
+		for _, s := range c.NoiseSamples {
+			label := s.Kind
+			if s.IsBTTracker {
+				label = "bt-tracker " + label
+			}
+			target := orNone(s.Host)
+			if s.Port > 0 {
+				target = fmt.Sprintf("%s:%d", target, s.Port)
+			}
+			raw.WriteString(fmt.Sprintf("×%d [%s] %s | %s\n", s.Count, label, target, truncateMsg(s.Payload, 160)))
+		}
+	}
 	if len(c.WarningsRelated) > 0 {
+		raw.WriteString("## 与当前目标相关的 warning（最多 20 条）\n")
 		for _, w := range c.WarningsRelated {
 			raw.WriteString(fmt.Sprintf("[%s] %s\n", w.Type, w.Payload))
 		}
@@ -70,7 +95,8 @@ func tcpdumpStageResult(t *TcpdumpAnalysis, dur time.Duration) model.StageResult
 		status = "warning"
 	case t.SynAckSeen && t.HandshakeComplete && t.ClientHelloSeen && t.ServerDataPackets == 0:
 		status = "warning"
-	case t.RstSeen:
+	case t.RstSeen && t.ServerDataPackets == 0:
+		// 已收到服务端数据后的 RST 属于正常连接关闭，不告警
 		status = "warning"
 	case t.PacketCount == 0:
 		status = "warning"

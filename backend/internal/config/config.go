@@ -82,10 +82,11 @@ type StorageConfig struct {
 
 // DiagnosticsConfig 自动诊断配置
 type DiagnosticsConfig struct {
-	AutoEnabled       bool `json:"autoEnabled"`
-	TcpdumpEnabled    bool `json:"tcpdumpEnabled"`
-	TcpdumpSeconds    int  `json:"tcpdumpSeconds"`
-	TcpdumpMaxPackets int  `json:"tcpdumpMaxPackets"`
+	AutoEnabled       bool   `json:"autoEnabled"`
+	TcpdumpEnabled    bool   `json:"tcpdumpEnabled"`
+	TcpdumpSeconds    int    `json:"tcpdumpSeconds"`
+	TcpdumpMaxPackets int    `json:"tcpdumpMaxPackets"`
+	TcpdumpInterface  string `json:"tcpdumpInterface"` // 留空自动通过 ip route get 识别出站接口
 }
 
 // Settings 全部应用设置
@@ -176,6 +177,7 @@ var (
 	idSanitizer = regexp.MustCompile(`[^a-z0-9_-]+`)
 	chainNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	ipCharsRe   = regexp.MustCompile(`^[0-9a-fA-F:.]+$`)
+	ifaceNameRe = regexp.MustCompile(`^[A-Za-z0-9_.:@-]{1,32}$`)
 )
 
 // Normalize 归一化与范围钳制，保证运行时配置合法
@@ -243,6 +245,11 @@ func (s *Settings) Normalize() {
 	}
 	if s.Diagnostics.TcpdumpMaxPackets < 20 || s.Diagnostics.TcpdumpMaxPackets > 2000 {
 		s.Diagnostics.TcpdumpMaxPackets = 200
+	}
+	// 抓包接口名：留空表示自动识别；非法字符一律清空回退自动，避免注入到 tcpdump 参数
+	s.Diagnostics.TcpdumpInterface = strings.TrimSpace(s.Diagnostics.TcpdumpInterface)
+	if s.Diagnostics.TcpdumpInterface != "" && !ifaceNameRe.MatchString(s.Diagnostics.TcpdumpInterface) {
+		s.Diagnostics.TcpdumpInterface = ""
 	}
 
 	for i := range s.Targets {

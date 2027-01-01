@@ -11,6 +11,8 @@ import (
 type DNSProbeResult struct {
 	Label    string   `json:"label"` // system | bypass | alidns | dnspod
 	Server   string   `json:"server"`
+	Method   string   `json:"method,omitempty"` // udp（标准 53） | doh（HTTPS/443 直连基准）
+	Note     string   `json:"note,omitempty"`
 	RTTMS    float64  `json:"rttMs"`
 	Answers  []string `json:"answers"`
 	RCode    string   `json:"rcode"`
@@ -60,6 +62,17 @@ type PingStageData struct {
 	Summary        string      `json:"summary"`
 }
 
+// ClashWarningSample 分类去重后的 OpenClash warning 日志样本
+type ClashWarningSample struct {
+	Payload     string `json:"payload"`
+	Host        string `json:"host,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	Kind        string `json:"kind"` // timeout | refused | other
+	IsBTTracker bool   `json:"isBtTracker"`
+	Count       int    `json:"count"`
+	TS          int64  `json:"ts"`
+}
+
 // ClashStageData 阶段 3：OpenClash 状态与高并发风暴快照
 type ClashStageData struct {
 	Enabled                bool                      `json:"enabled"`
@@ -70,17 +83,28 @@ type ClashStageData struct {
 	TotalConnections       int                       `json:"totalConnections"`
 	WebConnections         int                       `json:"webConnections"`
 	HighPortConnections    int                       `json:"highPortConnections"`
+	OtherConnections       int                       `json:"otherConnections"`
 	TopTalkers             []clash.SourceAggregate   `json:"topTalkers"`
 	MatchedConnections     []clash.MatchedConnection `json:"matchedConnections"`
 	Groups                 []clash.GroupStatus       `json:"groups"`
 	MisconfiguredGroups    []string                  `json:"misconfiguredGroups"`
 	WarningsTotal          int                       `json:"warningsTotal"`
 	WarningsRelated        []clash.LogEntry          `json:"warningsRelated"`
-	IOTimeoutCount         int                       `json:"ioTimeoutCount"`
+	IOTimeoutCount         int                       `json:"ioTimeoutCount"` // 业务超时 + BT Tracker 超时（兼容字段）
+	BusinessTimeoutCount   int                       `json:"businessTimeoutCount"`
+	BTTrackerTimeoutCount  int                       `json:"btTrackerTimeoutCount"`
 	ConnectionRefusedCount int                       `json:"connectionRefusedCount"`
+	BusinessTimeoutSamples []ClashWarningSample      `json:"businessTimeoutSamples"`
+	NoiseSamples           []ClashWarningSample      `json:"noiseSamples"`
 	HighPortSuspicious     bool                      `json:"highPortSuspicious"`
+	TopHighPortCount       int                       `json:"topHighPortCount"`
+	TopHighPortIP          string                    `json:"topHighPortIp"`
+	SuspiciousHighPortIPs  []string                  `json:"suspiciousHighPortIPs"`
 	TopSuspiciousIP        string                    `json:"topSuspiciousIp"`
 	TopSuspiciousHighPort  int                       `json:"topSuspiciousHighPort"`
+	UploadRateBps          int64                     `json:"uploadRateBps"`
+	DownloadRateBps        int64                     `json:"downloadRateBps"`
+	SampleIntervalMS       int64                     `json:"sampleIntervalMs"`
 	Summary                string                    `json:"summary"`
 }
 
@@ -88,6 +112,8 @@ type ClashStageData struct {
 type TcpdumpAnalysis struct {
 	Available                bool               `json:"available"`
 	PermissionDenied         bool               `json:"permissionDenied"`
+	Interface                string             `json:"interface,omitempty"`
+	FallbackAny              bool               `json:"fallbackAny,omitempty"`
 	Filter                   string             `json:"filter"`
 	PacketCount              int                `json:"packetCount"`
 	SynCount                 int                `json:"synCount"`

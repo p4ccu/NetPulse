@@ -21,12 +21,13 @@ type Manager struct {
 	log      *slog.Logger
 	ring     *Ring
 
-	mu       sync.RWMutex
-	snap     Snapshot
-	prevUp   int64
-	prevDown int64
-	prevAt   time.Time
-	onUpdate func(Snapshot)
+	mu        sync.RWMutex
+	snap      Snapshot
+	prevUp    int64
+	prevDown  int64
+	prevPerIP map[string][2]int64
+	prevAt    time.Time
+	onUpdate  func(Snapshot)
 }
 
 // NewManager 创建管理器
@@ -113,11 +114,12 @@ func (m *Manager) Refresh(ctx context.Context) Snapshot {
 		snap.Groups, snap.MisconfiguredGroups = BuildGroups(proxies)
 	}
 	if conns, err := c.Connections(cctx); err == nil {
-		top, total, web, highPort := AggregateConnections(conns.Connections)
+		top, total, web, highPort, other := AggregateConnections(conns.Connections)
 		snap.TopTalkers = top
 		snap.TotalConnections = total
 		snap.WebConnections = web
 		snap.HighPortConnections = highPort
+		snap.OtherConnections = other
 		snap.UploadTotal = conns.UploadTotal
 		snap.DownloadTotal = conns.DownloadTotal
 		m.mu.Lock()
@@ -133,9 +135,31 @@ func (m *Manager) Refresh(ctx context.Context) Snapshot {
 				if snap.DownloadSpeed < 0 {
 					snap.DownloadSpeed = 0
 				}
+				// 每个 Top IP 的实时速率（差值法，需保留上一次的按 IP 累计快照）
+				if m.prevPerIP != nil {
+					cur := SumBySourceIP(conns.Connections)
+					for i := range snap.TopTalkers {
+						av, ok := cur[snap.TopTalkers[i].IP]
+						if !ok {
+							continue
+						}
+						bv := m.prevPerIP[snap.TopTalkers[i].IP]
+						up := int64(float64(av[0]-bv[0]) / dt)
+						down := int64(float64(av[1]-bv[1]) / dt)
+						if up < 0 {
+							up = 0
+						}
+						if down < 0 {
+							down = 0
+						}
+						snap.TopTalkers[i].UpRateBps = up
+						snap.TopTalkers[i].DownRateBps = down
+					}
+				}
 			}
 		}
 		m.prevUp, m.prevDown, m.prevAt = conns.UploadTotal, conns.DownloadTotal, now
+		m.prevPerIP = SumBySourceIP(conns.Connections)
 		m.mu.Unlock()
 	}
 	m.store(snap)

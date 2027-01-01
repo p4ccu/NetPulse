@@ -73,6 +73,20 @@ func TestNormalizeClampsInvalidValues(t *testing.T) {
 	}
 }
 
+func TestNormalizeTcpdumpInterface(t *testing.T) {
+	s := Defaults()
+	s.Diagnostics.TcpdumpInterface = "  br0  "
+	s.Normalize()
+	if s.Diagnostics.TcpdumpInterface != "br0" {
+		t.Errorf("合法接口名应保留并去除空白: %q", s.Diagnostics.TcpdumpInterface)
+	}
+	s.Diagnostics.TcpdumpInterface = "br0; rm -rf /"
+	s.Normalize()
+	if s.Diagnostics.TcpdumpInterface != "" {
+		t.Errorf("非法接口名必须清空回退自动识别: %q", s.Diagnostics.TcpdumpInterface)
+	}
+}
+
 func TestValidateErrors(t *testing.T) {
 	cases := []struct {
 		name   string

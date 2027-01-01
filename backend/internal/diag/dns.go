@@ -15,15 +15,7 @@ import (
 	"netpulse/internal/netutil"
 )
 
-// 公共 DNS（公网地址，非内网），用于交叉比对
-var publicDNSServers = []struct{ label, server string }{
-	{"alidns", "223.5.5.5"},
-	{"dnspod", "119.29.29.29"},
-}
-
 const dnsQueryTimeout = 4 * time.Second
-
-type dnsTarget struct{ label, server string }
 
 // bypassDNSAddr 计算旁路由 DNS 地址（host:port）
 func bypassDNSAddr(cfg *config.Settings) string {
@@ -39,33 +31,40 @@ func bypassDNSAddr(cfg *config.Settings) string {
 	return ""
 }
 
-// runDNSStage 阶段 1：并行查询系统 DNS / 旁路由 DNS / 阿里 / 腾讯 DNS 并交叉比对
+// runDNSStage 阶段 1：交叉比对
+//   - system / bypass：标准 UDP/53，用于验证本机 DNS 解析与 Fake-IP 生效状态
+//   - alidns / dnspod：改走 DoH（HTTPS/443 直连），避免被旁路由透明劫持 UDP/53 后
+//     全部返回 Fake-IP 而失去外部基准意义
 func runDNSStage(ctx context.Context, domain string, cfg *config.Settings) *DNSStageData {
 	data := &DNSStageData{
 		Domain:           domain,
 		Results:          []DNSProbeResult{},
 		SystemDNSServers: netinfo.SystemDNS(),
 	}
-	targets := []dnsTarget{}
+
+	jobs := []func() DNSProbeResult{}
 	for i, s := range data.SystemDNSServers {
 		if i >= 2 {
 			break
 		}
-		targets = append(targets, dnsTarget{"system", s})
+		server := s
+		jobs = append(jobs, func() DNSProbeResult { return queryA(ctx, "system", server, domain) })
 	}
-	targets = append(targets, dnsTarget{"bypass", bypassDNSAddr(cfg)})
-	for _, p := range publicDNSServers {
-		targets = append(targets, dnsTarget{p.label, p.server})
+	bypass := bypassDNSAddr(cfg)
+	jobs = append(jobs, func() DNSProbeResult { return queryA(ctx, "bypass", bypass, domain) })
+	for _, t := range publicDoHTargets {
+		target := t
+		jobs = append(jobs, func() DNSProbeResult { return queryDoH(ctx, target, domain) })
 	}
 
-	results := make([]DNSProbeResult, len(targets))
+	results := make([]DNSProbeResult, len(jobs))
 	var wg sync.WaitGroup
-	for i, t := range targets {
+	for i := range jobs {
 		wg.Add(1)
-		go func(idx int, t dnsTarget) {
+		go func(idx int) {
 			defer wg.Done()
-			results[idx] = queryA(ctx, t.label, t.server, domain)
-		}(i, t)
+			results[idx] = jobs[idx]()
+		}(i)
 	}
 	wg.Wait()
 	data.Results = append(data.Results, results...)
@@ -73,6 +72,7 @@ func runDNSStage(ctx context.Context, domain string, cfg *config.Settings) *DNSS
 	return data
 }
 
+// queryA 标准 UDP/53 查询（system 与 bypass 探针使用）
 func queryA(ctx context.Context, label, server, domain string) DNSProbeResult {
 	res := DNSProbeResult{Label: label, Server: server, Answers: []string{}}
 	if server == "" {
@@ -80,6 +80,7 @@ func queryA(ctx context.Context, label, server, domain string) DNSProbeResult {
 		res.RCode = "SKIPPED"
 		return res
 	}
+	res.Method = "udp"
 	addr := server
 	if _, _, err := net.SplitHostPort(addr); err != nil {
 		addr = net.JoinHostPort(strings.Trim(addr, "[]"), "53")
@@ -102,6 +103,13 @@ func queryA(ctx context.Context, label, server, domain string) DNSProbeResult {
 		return res
 	}
 	res.RCode = dns.RcodeToString[r.Rcode]
+	fillAnswers(&res, r)
+	res.Resolved = len(res.Answers) > 0
+	return res
+}
+
+// fillAnswers 从 dns.Msg 中提取 A 记录并标记 Fake-IP / ULA
+func fillAnswers(res *DNSProbeResult, r *dns.Msg) {
 	for _, ans := range r.Answer {
 		if a, ok := ans.(*dns.A); ok && a.A != nil {
 			ip := a.A.String()
@@ -114,8 +122,6 @@ func queryA(ctx context.Context, label, server, domain string) DNSProbeResult {
 			}
 		}
 	}
-	res.Resolved = len(res.Answers) > 0
-	return res
 }
 
 func truncateMsg(s string, n int) string {

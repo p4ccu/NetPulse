@@ -11,8 +11,9 @@ import (
 func classifyDNS(d *DNSStageData, cfg *config.Settings) {
 	slowThreshold := float64(cfg.Thresholds.DNSSlowMS)
 	var sysMaxRTT, pubMaxRTT float64
-	pubSeen, pubOK := false, true
+	pubSeen, pubOK, pubFake := false, true, false
 	sysSeenFake, bypassFake, bypassResolved, bypassConfigured := false, false, false, false
+	pubAnswers := []string{}
 	for _, r := range d.Results {
 		switch r.Label {
 		case "system":
@@ -50,6 +51,7 @@ func classifyDNS(d *DNSStageData, cfg *config.Settings) {
 				d.HasULA = true
 			}
 		case "alidns", "dnspod":
+			// 公共 DNS 使用 DoH（HTTPS/443）直连基准，绕过 UDP/53 透明劫持
 			pubSeen = true
 			if !r.Resolved {
 				pubOK = false
@@ -57,10 +59,19 @@ func classifyDNS(d *DNSStageData, cfg *config.Settings) {
 			if r.RTTMS > pubMaxRTT {
 				pubMaxRTT = r.RTTMS
 			}
+			if r.FakeIP {
+				pubFake = true
+			}
+			for _, a := range r.Answers {
+				if !containsStr(pubAnswers, a) {
+					pubAnswers = append(pubAnswers, a)
+				}
+			}
 		}
 	}
 	d.PublicOK = pubSeen && pubOK
-	if sysMaxRTT > slowThreshold && pubSeen && pubMaxRTT < 150 {
+	// DoH 基准含 TLS 握手开销，只有系统 DNS 明显慢于 DoH 才判慢
+	if sysMaxRTT > slowThreshold && pubSeen && pubOK && pubMaxRTT > 0 && pubMaxRTT < sysMaxRTT {
 		d.SystemSlow = true
 	}
 	if bypassFake && !sysSeenFake && d.SystemOK {
@@ -69,7 +80,7 @@ func classifyDNS(d *DNSStageData, cfg *config.Settings) {
 
 	parts := []string{}
 	if d.SystemOK {
-		parts = append(parts, fmt.Sprintf("系统 DNS 解析正常（最高 %.0fms）", sysMaxRTT))
+		parts = append(parts, fmt.Sprintf("系统 DNS（UDP/53）解析正常（最高 %.0fms）", sysMaxRTT))
 	} else {
 		parts = append(parts, "系统 DNS 解析失败或超时")
 	}
@@ -84,9 +95,15 @@ func classifyDNS(d *DNSStageData, cfg *config.Settings) {
 		parts = append(parts, "旁路由 DNS 不可用")
 	}
 	if d.PublicOK {
-		parts = append(parts, fmt.Sprintf("公共 DNS 正常（最高 %.0fms）", pubMaxRTT))
+		parts = append(parts, fmt.Sprintf("公共 DoH 直连基准解析正常（最高 %.0fms）", pubMaxRTT))
 	} else {
-		parts = append(parts, "公共 DNS 解析异常")
+		parts = append(parts, "公共 DoH 直连基准解析异常")
+	}
+	if len(pubAnswers) > 0 {
+		parts = append(parts, "DoH 基准真实解析 IP："+strings.Join(limitStrings(pubAnswers, 4), ", "))
+	}
+	if pubFake {
+		parts = append(parts, "DoH 基准返回 Fake-IP（HTTPS/443 也被透明劫持或上游返回 Fake-IP）")
 	}
 	if d.SystemSlow {
 		parts = append(parts, "系统 DNS 明显慢于公共 DNS")

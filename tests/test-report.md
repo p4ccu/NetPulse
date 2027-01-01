@@ -1,13 +1,13 @@
 # 测试执行报告
 
-- 时间：2027-01-01 22:47:57
-- 分支/提交：main @ 66aaf7f
+- 时间：2027-01-02 00:40:45
+- 分支/提交：main @ 2d11c2d
 
 | 层 | 命令 | 结果 | 耗时 | 备注 |
 |---|---|---|---|---|
 | L1 静态与类型 | `bash -n / JSON / compose config / dockerfile-check / hadolint / 前端 --static` | 通过 | 4s |  |
-| L2 单元 | `test-backend.sh --unit / test-frontend.sh --unit` | 通过 | 5s |  |
-| L3 功能 | `test-backend.sh --functional / test-frontend.sh --functional` | 通过 | 2s |  |
+| L2 单元 | `test-backend.sh --unit / test-frontend.sh --unit` | 通过 | 4s |  |
+| L3 功能 | `test-backend.sh --functional / test-frontend.sh --functional` | 通过 | 3s |  |
 | L4 回归 | `test-backend.sh --regression / test-frontend.sh --regression` | 通过 | 7s |  |
 | L5 环境与联动 | `compose config -q / git check-ignore .env / .dockerignore` | 通过 | 0s |  |
 
@@ -15,26 +15,22 @@
 - 通过：5 ｜ 失败：0 ｜ 跳过：0
 - 结论：全绿（退出码 0）
 
-## 补充验证（人工 / 端到端）
+## 本轮迭代补充验证（诊断误报 / 抓包统计 / 日志噪音 / 前端渲染）
 
 | 项 | 命令 / 方式 | 结果 | 备注 |
 |---|---|---|---|
-| 后端编译与静态检查 | `cd backend && go vet ./... && go build ./...` | 通过 | 0 条 vet 告警 |
-| 后端全套测试 | `cd backend && go test ./...` | 通过 | api / clash / config / diag / llm / netutil / notify / pinger / prober / store 共 10 个包（含本次新增 `TestJudgeULAWithoutDNSSymptomIsNotHijack`） |
-| 前端构建 | `cd frontend && npm run build`（含 `vue-tsc --noEmit`） | 通过 | 产物输出 `backend/web/dist` 并被 Go embed 内嵌 |
-| 前端单元 | `cd frontend && npm run test:unit` | 通过 | Vitest 9 passed |
-| 浏览器 E2E（Playwright，人工） | 启动内嵌前端二进制约 18092 端口，访问 `/`、`/network`、`/settings`、`/diagnostics`，点击「一键全面体检」进入 `/diagnostics/1` 并展开 DNS 证据 | 通过 | 无控制台错误；截图见 `docs/images/preview.png`、`docs/images/diagnostics.png` |
-| Dockerfile 实构建 | `docker build -t netpulse:dev .` | 通过 | 三阶段全部成功（node 前端 → golang embed → alpine 运行时） |
-| 容器内实测 | `docker run --network host --cap-drop ALL --cap-add ... netpulse:dev` | 通过 | PID 1 以 uid 1000 运行；入口脚本幂等 `chown`；`/api/health` 与内嵌前端可访问；`ping`（setuid）与 `tcpdump`（文件 capability）在 uid 1000 下均可用；`netpulse --healthcheck` 返回 0；容器内触发诊断成功执行阶段 2 Ping 与阶段 4 tcpdump |
-| 构建推送 dry-run | `./build-and-push.sh --dry-run` + `.env` sha256 比对 | 通过 | 仅打印命令，`.env` 未被修改 |
-| Dockerfile 规范 | `bash /workspace/documents/tooling/dockerfile-check.sh .` | 通过 | FAIL 0（4 项 MANUAL 见下） |
-| hadolint | `bash /workspace/documents/tooling/run-hadolint.sh . ...` | 通过 | 1 文件通过、0 失败 |
-| Compose 校验 | `docker compose config -q` / `--images` | 通过 | 镜像 `llllalex/netpulse:1.0.0`，无 `:latest`、无 `version` 字段 |
+| 后端静态与测试 | `cd backend && gofmt -l . && go vet ./... && go test ./...` | 通过 | 新增 `dns_doh_test.go`、`clash_logs_test.go`、`capture_interface_test.go`、`judge_veto_test.go` 及 config/llm/clash 用例更新 |
+| 回归用例（需求指定的误报场景） | `go test ./internal/diag -run TestJudgeVetoBTCongestionByConntrackLANRetry -v` | 通过 | conntrack 12.8% + 161 refused + 40 tracker timeout + retryProbe 200 OK → `BT_TRACKER_NOISE`（info），非 `BT_CONGESTION` |
+| tcpdump 解析回归 | `go test ./internal/diag -run 'TestAnalyzeCapture|TestParseIPRouteGetDev|TestResolveCaptureInterface' -v` | 通过 | 带 `br0 Out IP ...` 前缀样本 packetCount=5 / synCount=1 / 握手完成，不再出现统计为 0 |
+| 日志分类去重 | `go test ./internal/diag -run TestClassifyClashWarnings -v` | 通过 | business=15、btTracker=40、refused=161；业务样本去重 2 条，噪音摘要前 5 带重复次数 |
+| 前端类型检查与构建 | `cd frontend && npm run build`（含 `vue-tsc --noEmit`） | 通过 | 产物重新输出到 `backend/web/dist` |
+| 前端单元 / 冒烟 | `npm run test:unit` / `npm run test:smoke` | 通过 | Vitest 9 passed；构建产物完整 |
+| 五层闭环 | `bash scripts/run-tests.sh` | 通过 | 5 层全绿（见上方明细表） |
+| 镜像重建 | `docker build --build-arg APP_VERSION=1.0.0 -t llllalex/netpulse:1.0.0 -t netpulse:dev .` | 通过 | 三阶段构建成功（详情见提交说明） |
+| 错误建议清理 | `grep -rn 'Flow Offloading' --include='*.go' ...` | 通过 | 仅剩单测断言语句（用于断言建议中不含该文案），业务代码/文档/前端已彻底移除 |
 
 ## 剩余风险
-
-- **端到端 E2E 未纳入自动化 CI**：浏览器交互验证为本次人工 Playwright 执行；沙箱缺少根治性的家庭网络环境（无旁路由 / 无 OpenClash），自动诊断在沙箱中走的是部分降级路径，真实环境需在含 `iputils` / `tcpdump` + `NET_RAW` 的容器内复测阶段 4 的抓包命中率。
-- **外部依赖无法在测试中真实覆盖**：OpenClash API 与 LLM 使用 Mock 服务验证（`clash/client_test.go`、`llm/llm_test.go`），真实旁路由与模型的行为差异需上线后观察。
-- **Dockerfile MANUAL 项**：G-02 未追加 `@sha256` digest（由发布流程按需固定）、G-05 运行时真实 uid 与 G-09 健康检查可达性依赖 `docker run` 实测（本次已在沙箱容器内验证通过）、G-19 端口需与 `APP_PORT` 一致（默认 10090）。
-- **SSH 探针未做真实设备联调**：仅验证了未配置 / 缺少凭据 / 连接被拒等异常分支与命令模板安全性，真实 OpenWrt 设备的 `nft` 输出格式需上线后观察。
+- 真实环境中的 DoH 直连（`223.5.5.5:443` / `doh.pub:443`）需网络出口放行 443；若被上游阻断，Stage1 会标记「公共 DoH 直连基准解析异常」，不影响 `system/bypass` 探针与其余阶段。
+- Stage3 双采样实时速率为 1 秒窗口近似值，在连接剧烈变化时会有抖动；累计流量与实时速率的差异已在 UI 与 AI 提示中明确标注。
+- AI 提示词与规则引擎已吸收「Fake-IP 混合模式 + Bypass BT TCP 规则带 `ip daddr != 198.18.0.0/15`」背景事实，但真实环境仍建议结合设置页 SSH 探针（conntrack/nft 链）证据综合判断。
 

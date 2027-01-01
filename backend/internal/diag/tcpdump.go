@@ -19,10 +19,53 @@ import (
 )
 
 var (
-	capLineRe  = regexp.MustCompile(`^(\d+\.\d+)\s+IP6?\s+(\S+)\s+>\s+(\S+):\s*(.*)$`)
+	// 兼容以下两种 tcpdump -nn -tt 输出：
+	//   1700000000.000000 IP 192.168.0.10.50000 > 1.2.3.4.443: Flags [S], ...            （指定单一接口）
+	//   1700000000.000000 br0  Out IP 192.168.0.10.50000 > 1.2.3.4.443: Flags [S], ...   （-i any，带接口与方向前缀）
+	capLineRe  = regexp.MustCompile(`^(\d+\.\d+)(?:\s+(\S+)\s+(?:In|Out|B|M|P))?\s+(IP6?)\s+(\S+)\s+>\s+(\S+):\s*(.*)$`)
 	capFlagsRe = regexp.MustCompile(`Flags \[([^\]]+)\]`)
 	capLenRe   = regexp.MustCompile(`length (\d+)`)
+
+	ifaceNameRe   = regexp.MustCompile(`^[A-Za-z0-9_.:@-]{1,32}$`)
+	routeGetDevRe = regexp.MustCompile(`\bdev\s+(\S+)`)
 )
+
+// parseIPRouteGetDev 从 `ip route get <ip>` 输出中提取出站接口名（dev xxx）
+func parseIPRouteGetDev(out string) string {
+	m := routeGetDevRe.FindStringSubmatch(out)
+	if len(m) != 2 {
+		return ""
+	}
+	dev := strings.TrimSpace(m[1])
+	if !ifaceNameRe.MatchString(dev) {
+		return ""
+	}
+	return dev
+}
+
+// resolveCaptureInterface 解析抓包接口：优先使用设置页手动覆盖（经白名单校验），
+// 否则对目标 IP 执行 `ip route get <ip>` 自动提取默认出站物理/网桥接口；
+// 解析失败返回空串（调用方回退 -i any）。
+func resolveCaptureInterface(ctx context.Context, ips []string, override string) (iface string, auto bool) {
+	if o := strings.TrimSpace(override); o != "" && ifaceNameRe.MatchString(o) {
+		return o, false
+	}
+	for _, ip := range ips {
+		if !netutil.ValidIP(ip) {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		out, err := exec.CommandContext(cctx, "ip", "route", "get", ip).Output()
+		cancel()
+		if err != nil {
+			continue
+		}
+		if dev := parseIPRouteGetDev(string(out)); dev != "" {
+			return dev, true
+		}
+	}
+	return "", true
+}
 
 // buildCaptureFilter 生成 tcpdump BPF 过滤表达式（IP 已校验，避免过滤表达式注入）
 func buildCaptureFilter(ips []string) string {
@@ -69,9 +112,17 @@ func runTcpdumpStage(ctx context.Context, targetURL string, ips []string, cfg *c
 	}
 	an.Filter = buildCaptureFilter(valid)
 
+	// 单一出站接口抓包：避免 -i any 在 br0/eth0 上重复打印同一报文，并让解析更干净
+	iface, _ := resolveCaptureInterface(ctx, valid, cfg.Diagnostics.TcpdumpInterface)
+	if iface == "" {
+		iface = "any"
+		an.FallbackAny = true
+	}
+	an.Interface = iface
+
 	cctx, cancel := context.WithTimeout(ctx, dur)
 	defer cancel()
-	args := []string{"-nn", "-tt", "-l", "-i", "any", "-c", strconv.Itoa(maxPkts), an.Filter}
+	args := []string{"-nn", "-tt", "-l", "-i", iface, "-c", strconv.Itoa(maxPkts), an.Filter}
 	cmd := exec.CommandContext(cctx, "tcpdump", args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

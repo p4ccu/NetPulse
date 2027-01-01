@@ -7,7 +7,7 @@
 - **本机网络环境感知**：采集网卡 / IPv4&IPv6 地址 / 默认网关 / `/etc/resolv.conf` DNS / 系统代理变量，自动检测 IPv6 ULA（`fd00::/8`）、IPv6 DNS 抢占 IPv4 旁路由 DNS 等隐患；定时 Ping 主路由与旁路由监测丢包与抖动。
 - **国内外网站定时拨测**：内置 5 个国内 + 4 个海外默认目标（可增删改），基于 `net/http/httptrace` 精确拆解 `dns_ms / tcp_ms / tls_ms / ttfb_ms / total_ms`，记录 `remote_ip`、Fake-IP（`198.18.0.0/15`）标识、HTTP 状态与规范化错误分类（`DNS_TIMEOUT` / `TCP_TIMEOUT` / `TLS_HANDSHAKE_TIMEOUT` / `TLS_EOF` / `HTTP_ERROR` 等）。
 - **OpenClash / Mihomo 深度对接**：读取 `/version`、`/configs`、`/proxies` 展示策略组当前节点与延迟，检测直连策略组被误选为代理；`/connections` 按源 IP 聚合 Top 10（区分 80/443 与高端口连接，快速识别 BT/P2P 并发风暴）；订阅 `/logs?level=warning` 保留最近 200 条日志；支持「域名分流查询」查看解析 IP、命中规则与出口链。
-- **级联根因诊断引擎**：自动触发（带冷却时间）+ Web 一键手动触发；5 个阶段证据全部落库（SQLite），内置确定性规则引擎覆盖 6 类典型故障模型：BT/P2P 并发拥塞、自定义绕过规则丢失、IPv6 ULA / DNS 劫持 / Fake-IP 未生效、单臂旁路由非对称路由丢包、代理节点或分流规则故障、上游宽带或局域网物理层异常。
+- **级联根因诊断引擎**：自动触发（带冷却时间）+ Web 一键手动触发；5 个阶段证据全部落库（SQLite）。DNS 比对中 `system/bypass` 走标准 UDP/53 验证本机解析与 Fake-IP，公共基准（阿里/腾讯）改走 **DoH（HTTPS/443）直连** 以绕过局域网 53 端口透明劫持；OpenClash 连接数严格按 `网页(80/443) / 高端口 / 其他` 三分类守恒，日志按「业务超时 / BT Tracker 噪音 / connection refused」分类去重，并通过 1 秒双采样给出实时速率。内置确定性规则引擎覆盖 BT/P2P 并发拥塞、自定义绕过规则丢失、IPv6 ULA / DNS 劫持 / Fake-IP 未生效、单臂旁路由非对称路由丢包、代理节点或分流规则故障、上游宽带或局域网物理层异常，以及纯 BT Tracker 噪音（`BT_TRACKER_NOISE`，info 级提示）等模型。
 - **可选 AI 深度解读**：报告详情页一键调用 OpenAI 兼容 API，把结构化诊断 JSON 交给 LLM 生成更细致的排查建议。
 - **现代化 Web 界面**：Vue 3 + TypeScript + Tailwind CSS + ECharts，深色/浅色自适应，包含总览仪表盘、OpenClash 透视、自动诊断中心（含报告流水线详情）、网络环境、系统设置 5 个核心视图；WebSocket 实时刷新。
 - **单容器交付**：多阶段构建把前端产物 `embed.FS` 内嵌进 Go 单二进制，运行镜像基于 `alpine:3.21`（预装 `tcpdump` / `iproute2` / `bind-tools` / `iputils` / `openssh-client`），非 root 运行并支持 `PUID/PGID/UMASK`。
@@ -233,6 +233,9 @@ NetPulse/
 - **OpenClash 显示「不可达」**：确认旁路由 External Controller 监听地址可达、Secret 正确；`cap_add` 与 host 网络不影响该请求。
 - **拨测延迟偏高但 `tcp <= 50ms`**：典型为 OpenClash 拨号排队或 BT/P2P 打满连接跟踪，可点击目标卡片「诊断」查看自动生成的根因建议。
 - **数据会无限增长吗？**：不会。默认保留最近 7 天拨测明细与最近 100 份诊断报告，后台每小时自动清理（可在设置页调整）。
+- **为什么公共 DNS 对照结果里显示的是 DoH 地址？**：旁路由会透明劫持局域网 UDP/53，直连 `223.5.5.5:53` / `119.29.29.29:53` 也会拿到 Fake-IP。为避免失去外部基准意义，公共 DNS 对照改用 `https://223.5.5.5/dns-query`（阿里）与 `https://doh.pub/dns-query`（腾讯）的 DoH（HTTPS/443，支持 RFC 8484 wireformat，失败回退 JSON API），从而展示真实解析 IP。
+- **诊断日志里大量 `connection refused` / `i/o timeout` 一定是本地拥塞吗？**：不一定。失效的 BT Tracker（1337/6969/2710/2095/6881-6889 端口或域名含 tracker/torrent/announce）会持续刷出噪音日志，系统已将其分类为 `btTrackerTimeoutCount` / `connectionRefusedCount`，仅作 info 级提示；当 conntrack 使用率 < 60%、局域网 0% 丢包且重试探测成功时，规则引擎会交叉否决「打满连接跟踪/NAT 会话」结论并输出 `BT_TRACKER_NOISE`，建议清理失效 Tracker 即可。
+- **抓包阶段为什么指定了单接口？怎么手动覆盖？**：先通过 `ip route get <目标IP>` 自动提取默认出站物理/网桥接口（如 `br0`/`eth0`），避免 `-i any` 在多个接口上重复打印同一报文；如自动识别不符合预期，可在「系统设置 → 自动诊断 → 抓包网卡接口」手动填写（经白名单校验，非法字符会回退自动识别）。
 
 ## 📄 License
 

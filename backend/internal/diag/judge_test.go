@@ -37,7 +37,9 @@ func btEvidence() *Evidence {
 	ev.Probe = &model.ProbeResult{Region: model.RegionDomestic, TCPMS: 20, TotalMS: 5000, Success: false, ErrorType: model.ErrTCPTimeout}
 	ev.Clash = &ClashStageData{
 		Enabled: true, OK: true, HighPortSuspicious: true,
-		TopSuspiciousIP: "192.168.0.50", TopSuspiciousHighPort: 150, TotalConnections: 700, IOTimeoutCount: 5,
+		TopSuspiciousIP: "192.168.0.50", TopSuspiciousHighPort: 150, TotalConnections: 700,
+		BusinessTimeoutCount: 5, BTTrackerTimeoutCount: 0, ConnectionRefusedCount: 0,
+		SuspiciousHighPortIPs: []string{"192.168.0.50"},
 	}
 	ev.Tcpdump = &TcpdumpAnalysis{Available: true, SynCount: 3, SynAckSeen: false, SynRetransmitIntervalsMS: []float64{1000, 3000}}
 	return ev
@@ -47,9 +49,15 @@ func TestJudgeBTCongestion(t *testing.T) {
 	c := Judge(btEvidence())
 	assertVerdict(t, c, "BT_CONGESTION", 0.7)
 	joined := strings.Join(c.Evidence, " | ")
-	for _, want := range []string{"TCP", "高端口", "SYN 重传", "i/o timeout"} {
+	for _, want := range []string{"TCP", "高端口", "SYN 重传", "业务 i/o timeout"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("证据链缺少 %q: %s", want, joined)
+		}
+	}
+	// 修复建议中禁止出现会破坏透明代理的错误建议
+	for _, r := range c.Recommendations {
+		if strings.Contains(r, "Flow Offloading") || strings.Contains(r, "开启硬件 NAT") {
+			t.Errorf("修复建议仍包含错误建议: %q", r)
 		}
 	}
 }

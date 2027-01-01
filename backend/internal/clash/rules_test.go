@@ -74,6 +74,20 @@ func TestResolveChain(t *testing.T) {
 	}
 }
 
+func TestConnectionClass(t *testing.T) {
+	cases := map[int]string{
+		80: "web", 443: "web",
+		6881: "highPort", 1337: "highPort", 27015: "highPort",
+		53: "other", 123: "other", 853: "other",
+		7890: "other", 7891: "other", 7892: "other", 9090: "other", 7874: "other", // 代理控制/入站端口
+	}
+	for port, want := range cases {
+		if got := ConnectionClass(port); got != want {
+			t.Errorf("ConnectionClass(%d) = %q, want %q", port, got, want)
+		}
+	}
+}
+
 func TestAggregateConnections(t *testing.T) {
 	conns := []Connection{
 		{Metadata: ConnMetadata{SourceIP: "192.168.0.50", DestinationPort: "443", Host: "www.jd.com"}},
@@ -83,17 +97,60 @@ func TestAggregateConnections(t *testing.T) {
 		{Metadata: ConnMetadata{SourceIP: "192.168.0.50", DestinationPort: "6883"}},
 		{Metadata: ConnMetadata{SourceIP: "192.168.0.20", DestinationPort: "443", Host: "github.com"}},
 		{Metadata: ConnMetadata{SourceIP: "192.168.0.20", DestinationPort: "53"}},
+		{Metadata: ConnMetadata{SourceIP: "192.168.0.20", DestinationPort: "7892"}}, // 代理 redirect 端口，应归 other
 	}
-	top, total, web, highPort := AggregateConnections(conns)
-	if total != 7 || web != 3 || highPort != 3 {
-		t.Fatalf("聚合统计错误: total=%d web=%d high=%d", total, web, highPort)
+	top, total, web, highPort, other := AggregateConnections(conns)
+	if total != 8 || web != 3 || highPort != 3 || other != 2 {
+		t.Fatalf("聚合统计错误: total=%d web=%d high=%d other=%d", total, web, highPort, other)
 	}
-	if top[0].IP != "192.168.0.50" || top[0].HighPort != 3 || top[0].Total != 5 {
+	// 口径必须严格守恒
+	if web+highPort+other != total {
+		t.Fatalf("连接分类口径不一致: %d + %d + %d != %d", web, highPort, other, total)
+	}
+	if top[0].IP != "192.168.0.50" || top[0].HighPort != 3 || top[0].Total != 5 || top[0].Other != 0 {
 		t.Errorf("Top 源 IP 聚合错误: %+v", top[0])
 	}
 	if len(top[0].Hosts) != 3 {
 		t.Errorf("示例主机应保留 3 个（含 tracker）: %v", top[0].Hosts)
 	}
+	var ip20 *SourceAggregate
+	for i := range top {
+		if top[i].IP == "192.168.0.20" {
+			ip20 = &top[i]
+		}
+	}
+	if ip20 == nil || ip20.Other != 2 || ip20.HighPort != 0 || ip20.Web != 1 {
+		t.Errorf("192.168.0.20 分类错误: %+v", ip20)
+	}
+}
+
+func TestApplyPerIPRates(t *testing.T) {
+	before := []Connection{
+		{Metadata: ConnMetadata{SourceIP: "192.168.0.50"}, Upload: 1000, Download: 5000},
+		{Metadata: ConnMetadata{SourceIP: "192.168.0.20"}, Upload: 100, Download: 200},
+	}
+	after := []Connection{
+		{Metadata: ConnMetadata{SourceIP: "192.168.0.50"}, Upload: 3000, Download: 15000},
+		{Metadata: ConnMetadata{SourceIP: "192.168.0.20"}, Upload: 150, Download: 250},
+	}
+	top := []SourceAggregate{{IP: "192.168.0.50"}, {IP: "192.168.0.20"}, {IP: "192.168.0.99"}}
+	ApplyPerIPRates(top, before, after, 2.0)
+	if top[0].UpRateBps != 1000 || top[0].DownRateBps != 5000 {
+		t.Errorf("192.168.0.50 速率错误: %+v", top[0])
+	}
+	if top[1].UpRateBps != 25 || top[1].DownRateBps != 25 {
+		t.Errorf("192.168.0.20 速率错误: %+v", top[1])
+	}
+	if top[2].UpRateBps != 0 {
+		t.Errorf("缺失 IP 速率应为 0: %+v", top[2])
+	}
+	// 非法 dt 不产生负速率
+	top2 := []SourceAggregate{{IP: "192.168.0.50"}}
+	ApplyPerIPRates(top2, after, before, 1.0)
+	if top2[0].UpRateBps != 0 || top2[0].DownRateBps != 0 {
+		t.Errorf("计数回退时速率应钳制为 0: %+v", top2[0])
+	}
+	ApplyPerIPRates(top2, before, after, 0)
 }
 
 func TestBuildGroupsAndMisconfigured(t *testing.T) {

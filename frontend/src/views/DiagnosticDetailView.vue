@@ -121,7 +121,7 @@ watch(() => route.params.id, load)
         <div class="mt-4 grid gap-4 lg:grid-cols-2">
           <div>
             <h4 class="text-xs font-semibold uppercase tracking-wide text-slate-500">核心证据链</h4>
-            <ul class="mt-2 space-y-1.5 text-xs">
+            <ul class="mt-2 list-none space-y-1.5 pl-0 text-xs">
               <li v-for="(e, i) in report.conclusion.evidence" :key="i" class="flex gap-2">
                 <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400" />
                 <span class="text-slate-700 dark:text-slate-300">{{ e }}</span>
@@ -130,14 +130,15 @@ watch(() => route.params.id, load)
           </div>
           <div>
             <h4 class="text-xs font-semibold uppercase tracking-wide text-slate-500">修复建议</h4>
-            <ol class="mt-2 space-y-1.5 text-xs">
+            <!-- 使用 ul + list-none 关闭浏览器默认编号，仅保留自定义序号徽章，避免出现「1. 1」双重序号 -->
+            <ul class="mt-2 list-none space-y-1.5 pl-0 text-xs">
               <li v-for="(r, i) in report.conclusion.recommendations" :key="i" class="flex gap-2">
                 <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
                   {{ i + 1 }}
                 </span>
                 <span class="text-slate-700 dark:text-slate-300">{{ r }}</span>
               </li>
-            </ol>
+            </ul>
           </div>
         </div>
         <p class="mt-3 border-t border-slate-200 pt-3 text-[11px] muted dark:border-slate-800">{{ report.conclusion.summary }}</p>

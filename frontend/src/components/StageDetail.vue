@@ -10,6 +10,19 @@ const rawLines = computed<string[]>(() => {
   const raw = props.stage.raw || ''
   return raw ? raw.split('\n') : []
 })
+
+function fmtRate(bps: number | undefined | null): string {
+  const v = Math.max(0, bps ?? 0)
+  if (v < 1024) return `${Math.round(v)} B/s`
+  const units = ['KB/s', 'MB/s', 'GB/s', 'TB/s']
+  let val = v / 1024
+  let i = 0
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024
+    i++
+  }
+  return `${val.toFixed(1)} ${units[i]}`
+}
 </script>
 
 <template>
@@ -33,9 +46,14 @@ const rawLines = computed<string[]>(() => {
           <tbody>
             <tr v-for="(r, i) in d.results ?? []" :key="i">
               <td>
-                <span class="badge badge-muted">{{ r.label }}</span>
+                <div class="flex flex-wrap items-center gap-1">
+                  <span class="badge badge-muted">{{ r.label }}</span>
+                  <span class="badge" :class="r.method === 'doh' ? 'badge-info' : 'badge-muted'">
+                    {{ r.method === 'doh' ? 'DoH' : r.server ? 'UDP/53' : '—' }}
+                  </span>
+                </div>
               </td>
-              <td class="font-mono">{{ r.server || '—' }}</td>
+              <td class="max-w-[220px] break-all font-mono text-[11px]">{{ r.server || '—' }}</td>
               <td class="text-right font-mono">{{ r.rttMs ? `${Math.round(r.rttMs)}ms` : '—' }}</td>
               <td class="font-mono">{{ r.rcode || '—' }}</td>
               <td>
@@ -51,6 +69,7 @@ const rawLines = computed<string[]>(() => {
                 <span v-else-if="r.error" class="text-amber-600 dark:text-amber-400">{{ r.error }}</span>
                 <span v-else-if="r.resolved" class="text-emerald-600 dark:text-emerald-400">解析成功</span>
                 <span v-else class="muted">无记录</span>
+                <div v-if="r.note" class="mt-0.5 text-[10px]" :class="r.method === 'doh' ? 'text-sky-600 dark:text-sky-400' : 'muted'">{{ r.note }}</div>
               </td>
             </tr>
           </tbody>
@@ -96,9 +115,15 @@ const rawLines = computed<string[]>(() => {
           <span class="badge badge-muted">总连接 {{ d.totalConnections }}</span>
           <span class="badge badge-muted">网页 {{ d.webConnections }}</span>
           <span class="badge badge-muted">高端口 {{ d.highPortConnections }}</span>
-          <span class="badge" :class="d.ioTimeoutCount > 0 ? 'badge-warn' : 'badge-muted'">i/o timeout {{ d.ioTimeoutCount }}</span>
-          <span class="badge" :class="d.connectionRefusedCount > 0 ? 'badge-warn' : 'badge-muted'">connection refused {{ d.connectionRefusedCount }}</span>
-          <span v-if="d.highPortSuspicious" class="badge badge-bad">高并发源 IP {{ d.topSuspiciousIp }}（{{ d.topSuspiciousHighPort }} 条高端口）</span>
+          <span class="badge badge-muted">其他 {{ d.otherConnections ?? 0 }}</span>
+          <span class="badge badge-info">实时速率 ↑ {{ fmtRate(d.uploadRateBps) }} ↓ {{ fmtRate(d.downloadRateBps) }}（{{ ((d.sampleIntervalMs ?? 0) / 1000).toFixed(1) }}s 双采样）</span>
+          <span class="badge" :class="(d.businessTimeoutCount ?? 0) > 0 ? 'badge-warn' : 'badge-muted'">业务超时 {{ d.businessTimeoutCount ?? 0 }}</span>
+          <span class="badge badge-muted">BT Tracker 超时 {{ d.btTrackerTimeoutCount ?? 0 }}</span>
+          <span class="badge badge-muted">connection refused {{ d.connectionRefusedCount }}</span>
+          <span class="badge badge-muted">Top10 高端口最高 {{ d.topHighPortCount ?? 0 }}（{{ d.topHighPortIp || '—' }}）</span>
+          <span v-if="d.highPortSuspicious" class="badge badge-bad">
+            超阈值高并发 IP：{{ (d.suspiciousHighPortIPs ?? []).join(', ') }}（最严重 {{ d.topSuspiciousIp }} · {{ d.topSuspiciousHighPort }} 条）
+          </span>
           <span v-if="(d.misconfiguredGroups ?? []).length" class="badge badge-bad">直连组误选：{{ d.misconfiguredGroups.join(', ') }}</span>
         </div>
 
@@ -118,21 +143,37 @@ const rawLines = computed<string[]>(() => {
           </table>
         </div>
 
-        <div v-if="(d.topTalkers ?? []).length" class="overflow-x-auto">
+        <div v-if="(d.topTalkers ?? []).length">
           <h4 class="mb-1 text-xs font-semibold">按源 IP 聚合（Top 10）</h4>
-          <table class="table-base">
-            <thead><tr><th>源 IP</th><th class="text-right">总连接</th><th class="text-right">网页</th><th class="text-right">高端口</th><th class="text-right">上传</th><th class="text-right">下载</th></tr></thead>
-            <tbody>
-              <tr v-for="t in d.topTalkers" :key="t.ip">
-                <td class="font-mono">{{ t.ip }}</td>
-                <td class="text-right font-mono">{{ t.total }}</td>
-                <td class="text-right font-mono">{{ t.web }}</td>
-                <td class="text-right font-mono" :class="d.highPortSuspicious && t.ip === d.topSuspiciousIp ? 'text-rose-600 dark:text-rose-400' : ''">{{ t.highPort }}</td>
-                <td class="text-right font-mono">{{ fmtBytes(t.upload) }}</td>
-                <td class="text-right font-mono">{{ fmtBytes(t.download) }}</td>
-              </tr>
-            </tbody>
-          </table>
+          <p class="mb-1 text-[10px] muted">「累计」列为连接历史累计字节（≠ 瞬时压力）；实时压力以「实时速率」列为准</p>
+          <div class="overflow-x-auto">
+            <table class="table-base">
+              <thead>
+                <tr>
+                  <th>源 IP</th>
+                  <th class="text-right">总连接</th>
+                  <th class="text-right">网页</th>
+                  <th class="text-right">高端口</th>
+                  <th class="text-right">其他</th>
+                  <th class="text-right">实时速率 (↑ / ↓)</th>
+                  <th class="text-right">累计上传</th>
+                  <th class="text-right">累计下载</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="t in d.topTalkers" :key="t.ip">
+                  <td class="font-mono">{{ t.ip }}</td>
+                  <td class="text-right font-mono">{{ t.total }}</td>
+                  <td class="text-right font-mono">{{ t.web }}</td>
+                  <td class="text-right font-mono" :class="d.highPortSuspicious && (d.suspiciousHighPortIPs ?? []).includes(t.ip) ? 'text-rose-600 dark:text-rose-400' : ''">{{ t.highPort }}</td>
+                  <td class="text-right font-mono">{{ t.other ?? 0 }}</td>
+                  <td class="text-right font-mono text-emerald-600 dark:text-emerald-400">↑ {{ fmtRate(t.upRateBps) }} / ↓ {{ fmtRate(t.downRateBps) }}</td>
+                  <td class="text-right font-mono muted">{{ fmtBytes(t.upload) }}</td>
+                  <td class="text-right font-mono muted">{{ fmtBytes(t.download) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <div v-if="(d.groups ?? []).length" class="overflow-x-auto">
@@ -152,8 +193,38 @@ const rawLines = computed<string[]>(() => {
       </template>
       <p v-else class="text-xs muted">{{ d.enabled ? `OpenClash 不可达：${d.error || '未知错误'}` : 'OpenClash 未启用，本阶段已跳过' }}</p>
 
+      <details v-if="(d.businessTimeoutSamples ?? []).length" class="text-xs">
+        <summary class="cursor-pointer select-none font-semibold">业务超时样本（去重后 {{ d.businessTimeoutSamples.length }} 条，已剔除 BT Tracker 噪音）</summary>
+        <div class="pre-block mt-2 max-h-56">
+          <div v-for="(s, i) in d.businessTimeoutSamples" :key="i">
+            <span v-if="(s.count ?? 0) > 1" class="text-amber-300">×{{ s.count }} </span>{{ s.payload }}
+          </div>
+        </div>
+      </details>
+
+      <details v-if="(d.noiseSamples ?? []).length" class="text-xs">
+        <summary class="cursor-pointer select-none font-semibold">BT Tracker / refused 噪音摘要（前 {{ d.noiseSamples.length }} 条，含重复次数）</summary>
+        <div class="mt-2 overflow-x-auto">
+          <table class="table-base">
+            <thead><tr><th class="text-right">重复次数</th><th>类型</th><th>目标</th><th>样本</th></tr></thead>
+            <tbody>
+              <tr v-for="(s, i) in d.noiseSamples" :key="i">
+                <td class="text-right font-mono">×{{ s.count ?? 1 }}</td>
+                <td>
+                  <span class="badge" :class="s.kind === 'refused' ? 'badge-muted' : 'badge-warn'">
+                    {{ s.isBtTracker ? 'BT Tracker ' : '' }}{{ s.kind }}
+                  </span>
+                </td>
+                <td class="font-mono">{{ s.host || '—' }}{{ s.port ? `:${s.port}` : '' }}</td>
+                <td class="max-w-[320px] truncate text-[11px] muted" :title="s.payload">{{ s.payload }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+
       <details v-if="(d.warningsRelated ?? []).length" class="text-xs">
-        <summary class="cursor-pointer select-none font-semibold">关联 warning 日志（{{ d.warningsRelated.length }} 条）</summary>
+        <summary class="cursor-pointer select-none font-semibold">与当前目标相关的原始 warning（{{ d.warningsRelated.length }} 条）</summary>
         <div class="pre-block mt-2 max-h-56">
           <div v-for="(w, i) in d.warningsRelated" :key="i">[{{ w.type }}] {{ w.payload }}</div>
         </div>
@@ -164,6 +235,7 @@ const rawLines = computed<string[]>(() => {
     <template v-else-if="stage.index === 4 && stage.data">
       <template v-if="d.available">
         <div class="flex flex-wrap gap-1.5 text-xs">
+          <span v-if="d.interface" class="badge badge-muted">接口 {{ d.interface }}{{ d.fallbackAny ? '（回退 any）' : '' }}</span>
           <span class="badge badge-muted">抓包 {{ d.packetCount }} 个</span>
           <span class="badge badge-muted">SYN × {{ d.synCount }}</span>
           <span class="badge" :class="d.synAckSeen ? 'badge-ok' : 'badge-bad'">SYN-ACK {{ d.synAckSeen ? '收到' : '未收到' }}</span>

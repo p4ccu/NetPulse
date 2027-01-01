@@ -24,6 +24,7 @@ func makeVerdict(m, title, rootCause, severity string, v modelVerdict) verdict {
 
 // Judge 确定性规则引擎：根据 1~5 阶段证据输出根因分类、置信度、核心证据链与修复建议
 func Judge(ev *Evidence) model.Conclusion {
+	vetoReason := btCongestionVetoReason(ev)
 	verdicts := []verdict{
 		makeVerdict("LAN_UPSTREAM", "上游宽带或局域网物理层异常", "局域网链路丢包或上游宽带整体质量下降，与代理/分流无关", "critical", judgeLAN(ev)),
 		makeVerdict("DNS_HIJACK", "DNS 劫持 / IPv6 ULA 抢占 / Fake-IP 未生效", "DNS 解析链路异常（系统 DNS 超时 / IPv6 ULA 抢占 / Fake-IP 未生效）", "warning", judgeDNS(ev)),
@@ -31,6 +32,16 @@ func Judge(ev *Evidence) model.Conclusion {
 		makeVerdict("BYPASS_RULE_MISSING", "OpenClash 自定义绕过规则丢失", "fw4 防火墙重载后自定义绕过规则（如 Bypass BT）缺失，BT 高端口流量回流进 OpenClash", "warning", judgeBypass(ev)),
 		makeVerdict("ASYM_ROUTING", "单臂旁路由非对称路由丢包", "旁路由单臂部署下出现非对称路由：TCP 握手完成但 ClientHello 后回包丢失或被重置", "critical", judgeAsym(ev)),
 		makeVerdict("PROXY_OR_RULE", "代理节点或分流规则故障", "海外站点命中的代理节点不可用或分流规则选择错误（如直连策略组被误选为代理）", "warning", judgeProxy(ev)),
+		makeVerdict("BT_TRACKER_NOISE", "仅检测到 BT Tracker 噪音（非本地拥塞）", "OpenClash 日志中的超时/拒绝集中在失效的 BT Tracker 等外部对端，本地链路与连接跟踪均正常，属于外部噪音", "info", judgeBTTrackerNoise(ev, vetoReason)),
+	}
+
+	// 交叉否决：Stage5 conntrack < 60% + Stage2 局域网 0% 丢包 + 重试探测成功 → 排除 BT 拥塞 / conntrack 打满结论
+	if vetoReason != "" {
+		for i := range verdicts {
+			if verdicts[i].model == "BT_CONGESTION" {
+				verdicts[i].score = 0
+			}
+		}
 	}
 
 	// SSH 已确认绕过规则丢失时，提升该模型权重并保证其优先于并发的 BT 拥塞模型（前者为根因）

@@ -81,8 +81,11 @@ export interface SourceAggregate {
   total: number
   web: number
   highPort: number
+  other: number
   upload: number
   download: number
+  upRateBps: number
+  downRateBps: number
   hosts?: string[]
 }
 
@@ -99,6 +102,7 @@ export interface ClashSnapshot {
   totalConnections: number
   webConnections: number
   highPortConnections: number
+  otherConnections: number
   uploadTotal: number
   downloadTotal: number
   uploadSpeed: number
@@ -264,6 +268,7 @@ export interface Settings {
     tcpdumpEnabled: boolean
     tcpdumpSeconds: number
     tcpdumpMaxPackets: number
+    tcpdumpInterface: string
   }
 }
 

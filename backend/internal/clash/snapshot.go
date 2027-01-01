@@ -17,14 +17,19 @@ type GroupStatus struct {
 }
 
 // SourceAggregate 按局域网源 IP 聚合的连接统计
+// 注意：Upload/Download 为 /connections 中该 IP 全部连接的累计字节（长连接历史累计），
+// 瞬时压力请使用 UpRateBps/DownRateBps。
 type SourceAggregate struct {
-	IP       string   `json:"ip"`
-	Total    int      `json:"total"`
-	Web      int      `json:"web"`
-	HighPort int      `json:"highPort"`
-	Upload   int64    `json:"upload"`
-	Download int64    `json:"download"`
-	Hosts    []string `json:"hosts,omitempty"`
+	IP          string   `json:"ip"`
+	Total       int      `json:"total"`
+	Web         int      `json:"web"`
+	HighPort    int      `json:"highPort"`
+	Other       int      `json:"other"`
+	Upload      int64    `json:"upload"`
+	Download    int64    `json:"download"`
+	UpRateBps   int64    `json:"upRateBps"`
+	DownRateBps int64    `json:"downRateBps"`
+	Hosts       []string `json:"hosts,omitempty"`
 }
 
 // MatchedConnection 命中目标域名的活动连接
@@ -54,6 +59,7 @@ type Snapshot struct {
 	TotalConnections    int               `json:"totalConnections"`
 	WebConnections      int               `json:"webConnections"`
 	HighPortConnections int               `json:"highPortConnections"`
+	OtherConnections    int               `json:"otherConnections"`
 	UploadTotal         int64             `json:"uploadTotal"`
 	DownloadTotal       int64             `json:"downloadTotal"`
 	UploadSpeed         int64             `json:"uploadSpeed"`
@@ -62,8 +68,33 @@ type Snapshot struct {
 	Warnings            []LogEntry        `json:"warnings"`
 }
 
-// AggregateConnections 按源 IP 聚合连接（区分 80/443 网页连接与高端口连接）
-func AggregateConnections(conns []Connection) (top []SourceAggregate, total, web, highPort int) {
+// proxyControlPorts 代理自身控制/入站端口（>=1024 但属于代理控制面，不计入业务高端口）
+var proxyControlPorts = map[int]bool{
+	7890: true, 7891: true, 7892: true, 7893: true, // Mihomo mixed/socks/redir/tproxy
+	9090: true, 9091: true, 9092: true, // External Controller
+	7874: true,             // OpenClash DNS
+	1080: true, 1081: true, // 常见 socks 端口
+}
+
+// IsProxyControlPort 判断端口是否为代理控制/入站端口
+func IsProxyControlPort(port int) bool { return proxyControlPorts[port] }
+
+// ConnectionClass 返回单条连接的目标端口分类：web / highPort / other
+func ConnectionClass(port int) string {
+	switch {
+	case port == 80 || port == 443:
+		return "web"
+	case port >= 1024 && !IsProxyControlPort(port):
+		return "highPort"
+	default:
+		return "other"
+	}
+}
+
+// AggregateConnections 按源 IP 聚合连接，并将连接数严格拆分为
+// web(80/443)、highPort(>=1024 且非代理控制端口)、other(53/NTP/ICMP/低端口/代理控制端口) 三类，
+// 保证 total == web + highPort + other。
+func AggregateConnections(conns []Connection) (top []SourceAggregate, total, web, highPort, other int) {
 	byIP := map[string]*SourceAggregate{}
 	hostSeen := map[string]map[string]bool{}
 	for _, c := range conns {
@@ -82,13 +113,16 @@ func AggregateConnections(conns []Connection) (top []SourceAggregate, total, web
 		agg.Upload += c.Upload
 		agg.Download += c.Download
 		port, _ := strconv.Atoi(c.Metadata.DestinationPort)
-		switch {
-		case port == 80 || port == 443:
+		switch ConnectionClass(port) {
+		case "web":
 			agg.Web++
 			web++
-		case port >= 1024:
+		case "highPort":
 			agg.HighPort++
 			highPort++
+		default:
+			agg.Other++
+			other++
 		}
 		host := c.Metadata.Host
 		if host == "" {
@@ -115,7 +149,49 @@ func AggregateConnections(conns []Connection) (top []SourceAggregate, total, web
 	if len(out) > 10 {
 		out = out[:10]
 	}
-	return out, total, web, highPort
+	return out, total, web, highPort, other
+}
+
+// SumBySourceIP 统计每个源 IP 的累计上传/下载字节（用于双采样计算实时速率）
+func SumBySourceIP(conns []Connection) map[string][2]int64 {
+	out := map[string][2]int64{}
+	for _, c := range conns {
+		src := c.Metadata.SourceIP
+		if src == "" {
+			src = "unknown"
+		}
+		v := out[src]
+		v[0] += c.Upload
+		v[1] += c.Download
+		out[src] = v
+	}
+	return out
+}
+
+// ApplyPerIPRates 用两次采样差值计算每个 Top IP 的实时上下行速率（字节/秒），写入 UpRateBps/DownRateBps
+func ApplyPerIPRates(top []SourceAggregate, before, after []Connection, dtSeconds float64) {
+	if dtSeconds <= 0 {
+		return
+	}
+	b := SumBySourceIP(before)
+	a := SumBySourceIP(after)
+	for i := range top {
+		av, ok := a[top[i].IP]
+		if !ok {
+			continue
+		}
+		bv := b[top[i].IP]
+		up := int64(float64(av[0]-bv[0]) / dtSeconds)
+		down := int64(float64(av[1]-bv[1]) / dtSeconds)
+		if up < 0 {
+			up = 0
+		}
+		if down < 0 {
+			down = 0
+		}
+		top[i].UpRateBps = up
+		top[i].DownRateBps = down
+	}
 }
 
 // IsDirectName 判断名称是否表示直连（DIRECT / 直连）或 REJECT
