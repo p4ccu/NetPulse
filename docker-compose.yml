@@ -1,0 +1,68 @@
+services:
+  netpulse:
+    image: llllalex/netpulse:${IMAGE_TAG:-1.0.0}   # 生产请写死版本号（与 .env 的 VERSION 保持一致）
+    container_name: netpulse
+    restart: unless-stopped
+    init: true
+
+    # 使用 host 网络：直接采集宿主机网卡 / 默认网关 / DNS，并让 tcpdump 抓到宿主机网卡流量
+    # 注意：host 模式下 APP_PORT 直接作为宿主监听端口（默认 10090），无需 ports 映射
+    network_mode: host
+
+    environment:
+      TZ: Asia/Shanghai
+      # 镜像默认 1000:1000 + UMASK=002
+      # Unraid / NAS 生产：请改为 PUID=99、PGID=100（与 qBittorrent / SMB 对齐）
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+      UMASK: "002"
+      APP_PORT: "${APP_PORT:-10090}"
+      DATA_DIR: /app/data
+      # 首次启动引导值（写入数据库后以 Web 设置页为准）
+      NETPULSE_OPENCLASH_URL: "${NETPULSE_OPENCLASH_URL:-}"
+      NETPULSE_OPENCLASH_SECRET: "${NETPULSE_OPENCLASH_SECRET:-}"
+      NETPULSE_MAIN_ROUTER: "${NETPULSE_MAIN_ROUTER:-}"
+      NETPULSE_BYPASS_ROUTER: "${NETPULSE_BYPASS_ROUTER:-}"
+      NETPULSE_BYPASS_DNS: "${NETPULSE_BYPASS_DNS:-}"
+
+    volumes:
+      # 仓库通用示例（相对路径）：SQLite 数据库与配置持久化目录
+      - ./data:/app/data
+      # Unraid 生产部署（绝对路径，注释切换）
+      # - /mnt/user/Docker/netpulse/data:/app/data
+      # 可选：只读挂载 SSH 私钥（设置页填写容器内路径 /app/data/id_ed25519）
+      # - ./secrets/id_ed25519:/app/data/id_ed25519:ro
+
+    # 说明（有意不启用 no-new-privileges）：
+    # tcpdump 依赖文件 capability（cap_net_raw/cap_net_admin）提权、iputils ping 依赖 setuid，
+    # 二者都会被 no-new-privileges 拦截导致诊断阶段降级；因此改用 cap_drop: ALL + 最小 cap_add
+    # 限制能力边界（NET_RAW/NET_ADMIN 仅用于抓包与 ICMP，其余为入口 chown/降权所需）。
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+      - NET_RAW
+      - NET_ADMIN
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/netpulse", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+    mem_limit: 256m
+
+    labels:
+      "net.unraid.docker.icon": "https://raw.githubusercontent.com/llllalex/NetPulse/main/docs/images/icon.png"
+      "net.unraid.docker.webui": "http://[IP]:[PORT:10090]/"

@@ -1,0 +1,61 @@
+# >>> dockerfile-standards:managed >>>
+# ---- 通用（必有）----
+.git
+.gitignore
+.gitattributes
+.github
+.idea
+.vscode
+*.log
+**/*.log
+.env
+.env.*
+!.env.example
+node_modules
+**/node_modules
+__pycache__
+**/__pycache__
+*.py[cod]
+.venv
+venv
+.pytest_cache
+dist
+build
+coverage
+Dockerfile*
+docker-compose*.yml
+.dockerignore
+README.md
+LICENSE
+# ---- Python ----
+**/*.egg-info
+.mypy_cache
+.ruff_cache
+# ---- Node / Vue ----
+.npm
+.pnpm-store
+.next
+.nuxt
+.output
+frontend/dist
+# ---- Go ----
+bin/
+*.out
+*.test
+config.yaml
+# ---- PHP ----
+vendor
+storage/logs/*
+storage/app/public/*
+storage/app/cookie.txt
+.fuse_*
+# ---- 本地数据（严禁入镜像）----
+data/
+downloads/
+data_storage/
+temp/
+# <<< dockerfile-standards:managed <<<
+
+# ---- 本项目自定义（前端产物由 Docker 多阶段构建生成，不入构建上下文）----
+backend/web/dist
+frontend/dist
